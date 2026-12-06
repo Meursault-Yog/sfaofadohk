@@ -279,3 +279,20 @@ input, textarea { font: inherit; color: inherit; }
 .alItem img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: var(--card); }
 .alItem b { font-size: 12.5px; font-weight: 500; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .alItem small { font-size: 11px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 第九轮：弹出层盖在面板上面（相册里点照片没反应的原因）；表情包 */
+#shade { z-index: 40; }
+.sheet { z-index: 41; }
+.tgrid { grid-template-columns: repeat(5, 1fr); }
+.seg { display: flex; background: var(--card); border-radius: 10px; padding: 3px; }
+.seg button { flex: 1; padding: 7px; border-radius: 8px; font-size: 14px; color: var(--sub); }
+.seg button.on { background: var(--sheet); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+#stkGrid, .stkPick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.stkItem, .stkPick button { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.stkItem img, .stkPick img, .stkFail { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: var(--card); }
+.stkFail { display: grid; place-items: center; font-size: 11px; color: var(--sub); padding: 4px; text-align: center; overflow: hidden; }
+.stkItem small { font-size: 11px; color: var(--sub); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.stkPick { padding: 0 4px 8px; }
+#stkPaste { display: block; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 14px; }
+.bubble.stkb { background: none !important; padding: 0; }
+.stkimg { display: block; max-width: 120px; max-height: 120px; border-radius: 8px; }

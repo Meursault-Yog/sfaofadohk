@@ -13,13 +13,15 @@ const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的�
 let S = loadSettings();
 let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
 let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
-const PREFS0 = () => ({ meAva: null, bg: null, cover: null, coverPos: null, album: [], about: { name: '', persona: '', tz: '' }, memory: '' });
+const PREFS0 = () => ({ meAva: null, bg: null, cover: null, coverPos: null, album: [], stickers: { mine: [], ta: [] }, about: { name: '', persona: '', tz: '' }, memory: '' });
 let PREFS = PREFS0();   // 头像、背景、关于我、长期记忆
 function normPrefs(x) {
   const p = Object.assign(PREFS0(), x || {});
   p.about = Object.assign(PREFS0().about, (x && x.about) || {});
   if (typeof p.memory !== 'string') p.memory = '';
   if (!Array.isArray(p.album)) p.album = [];
+  if (!p.stickers || typeof p.stickers !== 'object') p.stickers = { mine: [], ta: [] };
+  p.stickers.mine ||= []; p.stickers.ta ||= []; p.stickers.byChar ||= {};
   return p;
 }
 const MEM_TIP_AT = 60;      // 没整理的旧聊天超过这么多条，顶上出提示
@@ -181,7 +183,8 @@ function parseLine(raw) {
     const [song, ...rest] = m[1].split(/\s+[-－—–]\s+/);
     Object.assign(r, { kind: 'music', song: song.trim(), artist: rest.join(' - ').trim(), text: m[2] });
   }
-  else if ((m = t.match(/^\[表情\s*([^\]]+)\]/))) Object.assign(r, { kind: 'sticker', text: m[1] });
+  else if ((m = t.match(/^\[收藏表情\s*([^\]]+)\]/))) { const [a, b] = m[1].split(/[=＝]/); Object.assign(r, { kind: 'collect', text: a.trim(), alias: (b || '').replace(/[[\]]/g, '').trim() }); }
+  else if ((m = t.match(/^\[表情\s*([^\]]+)\]/))) Object.assign(r, { kind: 'sticker', text: m[1].trim() });
   return r;
 }
 function quoteText(q) {
@@ -267,6 +270,15 @@ function buildPrompt() {
 [引用 对方原话] 你的回复（引用和回复写在同一行）
 不要替${u}说话。`);
 
+  const stk = STK();
+  if (stk.ta.length) sys.push(`【${c}收藏的表情包】\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
+  const fresh = [];
+  for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'user'; i--) {
+    const q = parseLine(MSGS[i].text);
+    const it = q.kind === 'sticker' && stk.mine.find(x => x.name === q.text);
+    if (it && !stk.ta.some(x => x.url === it.url) && !fresh.includes(q.text)) fresh.push(q.text);
+  }
+  if (fresh.length) sys.push(`【表情收藏】\n${u}刚发的表情「${fresh.join('」「')}」你还没收藏。喜欢的话可以单独写一行 [收藏表情 原名 = 你给它起的名] 收进自己的表情包（不想改名就只写 [收藏表情 原名]；看人设，别每次都收）。以后用你起的名字发。`);
   const album = PREFS.album || [];
   if (album.length) sys.push(`【${c}的相册】\n发自己的照片时用：[照片 名字] 想说的话。只能用下面这些名字；相册里没有的东西，照旧用 [图片] 描述。\n` +
     album.map(a => '- ' + a.name + (a.desc ? '：' + sub(a.desc) : '')).join('\n'));
@@ -274,12 +286,19 @@ function buildPrompt() {
   if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
     (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
   const hist = MSGS.slice(-Math.max(4, +S.ctx || 40));
-  const imgIds = new Set(hist.filter(m => m.img).slice(-MAX_IMG_IN_PROMPT).map(m => m.id));
+  const stkData = m => {   // 我发的表情：本机存的图才能给模型看，外链只给名字
+    if (m.role !== 'user' || m.img) return null;
+    const q = parseLine(m.text); if (q.kind !== 'sticker') return null;
+    const it = STK().mine.find(x => x.name === q.text);
+    return it && String(it.url).startsWith('data:image') ? it.url : null;
+  };
+  const imgOf = m => m.img || stkData(m);
+  const imgIds = new Set(hist.filter(imgOf).slice(-MAX_IMG_IN_PROMPT).map(m => m.id));
   const messages = [{ role: 'system', content: sys.join('\n\n') }];
   for (const m of hist) {
     const role = m.role === 'user' ? 'user' : 'assistant';
     const parts = [];
-    if (m.img && S.vision && role === 'user' && imgIds.has(m.id)) parts.push({ type: 'image_url', image_url: { url: m.img } });
+    if (S.vision && role === 'user' && imgIds.has(m.id)) parts.push({ type: 'image_url', image_url: { url: imgOf(m) } });
     const txt = m.img && !(S.vision && imgIds.has(m.id) && role === 'user') ? ('[图片]' + (m.text ? ' ' + m.text : '')) : m.text;
     if (txt) parts.push({ type: 'text', text: txt });
     let prev = messages[messages.length - 1];
@@ -359,6 +378,8 @@ async function demoReply(p, onText) {
   const lines = [`（试玩）收到你 ${mine.length} 条${last ? '：「' + last.text.slice(0, 30) + '」' : ''}`];
   if (imgs) lines.push(`看到 ${imgs} 张图了（试玩不会真的看${S.vision ? '' : '；「模型能看图」也没开'}）`);
   if (pay) lines.push(`[收款 ${pay.amount}]`);
+  const st = mine.map(m => parseLine(m.text)).find(x => { const it = x.kind === 'sticker' && STK().mine.find(a => a.name === x.text); return it && !STK().ta.some(t => t.url === it.url); });
+  if (st) lines.push(`[收藏表情 ${st.text} = ${st.text}（试玩）]`);
   if (CHAR?.lang) {
     const v = [['こんばんは、試遊モードだよ〔译：晚上好，是试玩模式哦〕'], ['今日もお疲れさま（今天也辛苦了）'], ['ちゃんと寝てね / 要好好睡觉哦'],
       ['会いたいな', '好想见你'], ['[语音 3"] すぐ行く〔訳：马上就去〕'], ['これは翻訳なしの行だよ'], ['[引用 [语音 5"] 前の話] それ覚えてる〔译：那个我记得〕']];
@@ -408,6 +429,7 @@ async function generate() {
   const up = estTok(JSON.stringify(p.messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(x => x.text || '[img]'))));
   const t0 = Date.now();
   parts.forEach((t, i) => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + i }));
+  await applyCollect(MSGS.slice(-parts.length));
   if (parts.length) MSGS[MSGS.length - 1].meta = { up, down: estTok(text) };
   await saveMsgs();
   busy = false; setBusy(); render();
@@ -521,6 +543,11 @@ function avatarEl(me) {
 }
 function msgRow(m, p, runEnd, opts = {}) {
   const me = m.role === 'user';
+  if (p.kind === 'collect') {
+    const d = document.createElement('div'); d.className = 'sys';
+    d.textContent = `${shownName()} 收藏了这个表情，叫它「${p.alias || p.text}」`;
+    return d;
+  }
   if (p.kind === 'recall') {
     const d = document.createElement('div'); d.className = 'sys';
     d.textContent = me ? '你撤回了一条消息' : `${shownName()} 撤回了一条消息`;
@@ -543,11 +570,17 @@ function msgRow(m, p, runEnd, opts = {}) {
   } else {
     if (['transfer', 'recv', 'return'].includes(p.kind)) b.classList.add('card');
     if (p.kind !== 'transfer' && b.classList.contains('card')) b.classList.add('done');
-    b.innerHTML = bubbleInner(m, p);
+    const st = p.kind === 'sticker' && stkFind(p.text, me ? 'mine' : 'ta');
+    if (st) {
+      b.classList.add('stkb');
+      const im = stkImgEl(st, 'stkimg');
+      im.onerror = () => { b.classList.remove('stkb'); b.innerHTML = bubbleInner(m, p); };
+      b.append(im);
+    } else b.innerHTML = bubbleInner(m, p);
     if (p.kind === 'music') b.classList.add('musicb');
-    if (p.kind === 'voice' || p.kind === 'pic' || p.kind === 'music' || p.tr) b.onclick = e => {
+    if (!opts.pending && (p.kind === 'voice' || p.kind === 'pic' || p.kind === 'music' || p.tr)) b.onclick = e => {
       if (e.target.closest('.say')) { e.stopPropagation(); speak(p.text); return; }
-      if (e.target.closest('.music')) { musicSheet(p); return; }
+      if (p.kind === 'music') { musicSheet(p); return; }
       b.classList.toggle('open');
     };
   }
@@ -837,9 +870,97 @@ async function checkAway() {
     list.forEach(x => splitReply(x.text).forEach((t, j) => out.push({ id: uid(), role: 'ai', text: t,
       ts: Math.round(Math.max(last.ts + 6e4, Math.min(now - 6e4, now - x.ago))) + j * 1000 })));
     out.sort((a, b) => a.ts - b.ts);
-    if (out.length) { MSGS.push(...out); await saveMsgs(); }
+    if (out.length) { MSGS.push(...out); await applyCollect(out); await saveMsgs(); }
   } catch { /* 失败就算了，不打扰 */ }
   finally { busy = false; awayMode = false; setBusy(); render(); }
+}
+
+/* ---------- 表情包：我的 / TA 收藏的 ---------- */
+let stkLib = 'mine';
+const taName = () => (CHAR?.name || 'TA') + ' 收藏的';
+function taLib() {   // 按角色名分开存；旧版的「TA 收藏的」第一次用时归到当前角色
+  const s = PREFS.stickers, k = CHAR?.name || '';
+  if (!s.byChar[k]) { s.byChar[k] = s.ta.length ? s.ta : []; s.ta = []; }
+  return s.byChar[k];
+}
+const STK = () => ({ mine: PREFS.stickers.mine, ta: taLib() });
+function stkFind(name, prefer) {
+  const k = STK();
+  return (prefer && k[prefer].find(x => x.name === name)) || k.mine.find(x => x.name === name) || k.ta.find(x => x.name === name) || null;
+}
+function stkImgEl(it, cls) {
+  const im = document.createElement('img'); im.className = cls; im.alt = it.name;
+  im.referrerPolicy = 'no-referrer'; im.src = it.url; return im;
+}
+function stkThumb(it) {
+  const im = stkImgEl(it, '');
+  im.onerror = () => { const sp = document.createElement('span'); sp.className = 'stkFail'; sp.textContent = it.name; im.replaceWith(sp); };
+  return im;
+}
+const stkUniq = (lib, n, self) => { let x = n, k = 2; while (lib.some(a => a !== self && a.name === x)) x = n + k++; return x; };
+function renderStk() {
+  document.querySelectorAll('#pStk .seg button').forEach(b => b.classList.toggle('on', b.dataset.lib === stkLib));
+  $('#pStk .seg [data-lib=ta]').textContent = taName();
+  const g = $('#stkGrid'); g.innerHTML = '';
+  const lib = STK()[stkLib];
+  if (!lib.length) {
+    g.innerHTML = `<p class="note">${stkLib === 'mine' ? '还没有表情，用下面的方式导入。' : `${CHAR?.name || 'TA'} 还没收藏表情。你发过的表情，TA 可能会自己收藏、自己起名。`}</p>`;
+    return;
+  }
+  lib.forEach((it, i) => {
+    const b = document.createElement('button'); b.className = 'stkItem';
+    const nm = document.createElement('small'); nm.textContent = it.name;
+    b.append(stkThumb(it), nm);
+    b.onclick = () => openSheet([
+      ['改名', async () => {
+        const n = prompt('名字', it.name); if (!n) return;
+        it.name = stkUniq(lib, n.replace(/[[\]]/g, '').trim() || it.name, it); await savePrefs(); renderStk();
+      }],
+      ['删除', async () => { if (!confirm(`删除「${it.name}」？`)) return; lib.splice(i, 1); await savePrefs(); renderStk(); }, 'danger'],
+    ], it.name);
+    g.append(b);
+  });
+}
+async function importStkText(text) {
+  const lib = STK()[stkLib], added = [];
+  for (const m of String(text).matchAll(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?[^)]*\)/g)) {
+    if (lib.some(a => a.url === m[2])) continue;
+    const it = { id: uid(), name: stkUniq(lib, m[1].replace(/[[\]]/g, '').trim() || '表情'), url: m[2] };
+    lib.push(it); added.push(it);
+  }
+  if (!added.length) { toast('没找到 ![名字](链接) 这样的行'); return; }
+  await savePrefs(); renderStk(); toast(`导入了 ${added.length} 个`);
+}
+async function addStkImages(files) {
+  const lib = STK()[stkLib];
+  for (const f of files) {
+    const url = await shrinkImage(f, 320, 0.86);
+    const n = prompt('这个表情叫什么？', '表情' + (lib.length + 1)); if (n === null) continue;
+    lib.push({ id: uid(), name: stkUniq(lib, n.replace(/[[\]]/g, '').trim() || '表情'), url });
+  }
+  await savePrefs(); renderStk();
+}
+function stickerPicker() {
+  const mine = STK().mine;
+  if (!mine.length) { toast('「我的表情包」是空的：⋯ → 表情包 里导入'); return; }
+  openSheet([], '我的表情包');
+  const g = document.createElement('div'); g.className = 'stkPick';
+  mine.forEach(it => {
+    const b = document.createElement('button'); b.append(stkThumb(it));
+    b.onclick = () => { pending.push({ text: `[表情 ${it.name}]` }); renderPending(); closeSheets(); };
+    g.append(b);
+  });
+  const sh = $('#sheet'); sh.insertBefore(g, sh.lastChild);
+}
+async function applyCollect(list) {   // TA 写了 [收藏表情 名字] → 收进「TA 收藏的」
+  let changed = false;
+  for (const m of list) {
+    const q = parseLine(m.text);
+    if (q.kind !== 'collect') continue;
+    const it = STK().mine.find(x => x.name === q.text), ta = STK().ta;
+    if (it && !ta.some(x => x.url === it.url)) { ta.push({ ...it, id: uid(), name: stkUniq(ta, q.alias || it.name) }); changed = true; }
+  }
+  if (changed) await savePrefs();
 }
 
 /* ---------- 底部弹出 ---------- */
@@ -884,6 +1005,7 @@ function openPanel(id) {
   if (id === 'pAbout') fillAbout();
   if (id === 'pMem') fillMem();
   if (id === 'pAlbum') renderAlbum();
+  if (id === 'pStk') renderStk();
   $('#' + id).hidden = false;
 }
 const closePanels = () => document.querySelectorAll('.panel').forEach(p => p.hidden = true);
@@ -1251,6 +1373,11 @@ function bind() {
   document.querySelectorAll('#toolPanel .tgrid button').forEach(b => b.addEventListener('click', () => togglePanel(false)));
   $('#tImg').onclick = pick($('#imgFile'), addPhotos);
   $('#alAdd').onclick = pick($('#alFile'), addAlbum);
+  $('#tStk').onclick = stickerPicker;
+  document.querySelectorAll('#pStk .seg button').forEach(b => b.onclick = () => { stkLib = b.dataset.lib; renderStk(); });
+  $('#stkImport').onclick = async () => { const t = $('#stkPaste').value; if (!t.trim()) return; await importStkText(t); $('#stkPaste').value = ''; };
+  $('#stkFileBtn').onclick = pick($('#stkFile'), async f => importStkText(await f.text()));
+  $('#stkImgBtn').onclick = pick($('#stkImg'), addStkImages);
   $('#tMusic').onclick = () => {
     const clean = x => (x || '').replace(/[[\]]/g, '').trim();
     const song = clean(prompt('分享哪首歌？歌名：', '')); if (!song) return;

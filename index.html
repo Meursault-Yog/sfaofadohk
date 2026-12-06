@@ -47,6 +47,7 @@
         <button id="tImg"><span>🖼</span>图片</button>
         <button id="tPay"><span>💰</span>转账</button>
         <button id="tMusic"><span>🎵</span>音乐</button>
+        <button id="tStk"><span>😀</span>表情</button>
         <button id="bRegen"><span>↻</span>重说</button>
       </div>
       <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 删除</div>
@@ -67,6 +68,7 @@
   <button data-open="pAbout">🙂 关于我</button>
   <button data-open="pMem">🧠 记忆</button>
   <button data-open="pAlbum">📷 TA 的相册</button>
+  <button data-open="pStk">😀 表情包</button>
   <button data-act="meAva">换我的头像</button>
   <button data-act="cover">换封面</button>
   <button data-act="coverPos">调整封面位置</button>
@@ -213,6 +215,22 @@
     <p class="note">TA 发照片时只能从这里按名字挑。图片只存在这台手机里，备份会带上。点一张可以改名、删除。</p>
     <div id="alGrid"></div>
     <input id="alFile" type="file" accept="image/*" multiple hidden>
+  </div>
+</section>
+
+<section class="panel" id="pStk" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>表情包</b><span></span></div>
+  <div class="pb">
+    <div class="seg"><button data-lib="mine" class="on">我的表情包</button><button data-lib="ta">TA 收藏的</button></div>
+    <div id="stkGrid"></div>
+    <h4 class="sec">导入到上面这个库</h4>
+    <textarea id="stkPaste" rows="4" placeholder="一行一个：![名字](图片链接)"></textarea>
+    <button id="stkImport">导入粘贴的内容</button>
+    <button id="stkFileBtn">从 .md / .txt 文件导入</button>
+    <button id="stkImgBtn">从相册上传图片当表情</button>
+    <input id="stkFile" type="file" accept=".md,.txt,text/plain,text/markdown" hidden>
+    <input id="stkImg" type="file" accept="image/*" multiple hidden>
+    <p class="note">外链图片只在显示时加载；加载不了就显示名字。点一个可以改名、删除。</p>
   </div>
 </section>
 
