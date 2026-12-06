@@ -25,6 +25,7 @@
     <button id="bMenu" class="icon" aria-label="菜单">⋯</button>
   </header>
 
+  <div id="memTip" hidden></div>
   <main id="list"></main>
 
   <footer id="bar">
@@ -47,6 +48,8 @@
 <div id="menu" class="sheet" hidden>
   <button data-open="pChar">👤 角色</button>
   <button data-open="pSettings">⚙︎ 设置</button>
+  <button data-open="pAbout">🙂 关于我</button>
+  <button data-open="pMem">🧠 记忆</button>
   <button data-act="meAva">换我的头像</button>
   <button data-act="bg">换聊天背景</button>
   <button data-act="theme" id="mTheme">深色手机</button>
@@ -96,7 +99,7 @@
     <label>对话示例<small>可空</small><textarea id="cExample" rows="3"></textarea></label>
     <label>你的名字<small>TA 怎么称呼你</small><input id="cUser" autocomplete="off"></label>
     <label>TA 的时区 / 时差<small>如 Asia/Tokyo，或 +3（比你快 3 小时）；空着=同一时区</small><input id="cTz" autocomplete="off"></label>
-    <div id="cBook" class="note"></div>
+    <button id="cBook">📖 世界书</button>
     <button id="cClear" class="danger">清空聊天记录</button>
   </div>
 </section>
@@ -114,6 +117,48 @@
     <p class="note">导出文件不含 API Key；图片也在里面，所以可能比较大。</p>
     <button id="bImport">从备份导入（会覆盖当前）</button>
     <input id="bFile" type="file" accept=".json,application/json" hidden>
+  </div>
+</section>
+
+<section class="panel" id="pBook" hidden>
+  <div class="ph"><button class="back2" id="bkBack">‹ 角色</button><b>世界书</b><button id="bkAdd" class="ok">＋ 新加</button></div>
+  <div class="pb"><p class="note" id="bkInfo"></p><div id="bkList"></div></div>
+</section>
+
+<section class="panel" id="pEntry" hidden>
+  <div class="ph"><button class="back2" id="enBack">‹ 世界书</button><b>条目</b><button id="enSave" class="ok">保存</button></div>
+  <div class="pb">
+    <label>名字<small>用「·」分组，如 地点·灯塔</small><input id="enName" autocomplete="off"></label>
+    <label>关键词<small>逗号分隔；最近几条消息里出现任一个就带上</small><input id="enKeys" autocomplete="off"></label>
+    <label>内容<textarea id="enContent" rows="10"></textarea></label>
+    <label class="row switch"><span>一直带上<small>不看关键词，每次都放进提示词</small></span><input type="checkbox" id="enConst"></label>
+    <label class="row switch"><span>启用</span><input type="checkbox" id="enOn"></label>
+    <button id="enDel" class="danger">删除这条</button>
+  </div>
+</section>
+
+<section class="panel" id="pAbout" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>关于我</b><button id="aSave" class="ok">保存</button></div>
+  <div class="pb">
+    <label>我的名字<small>{{user}} 会换成它</small><input id="aName" autocomplete="off"></label>
+    <label>我的设定<small>每次都放进提示词【关于我】</small><textarea id="aPersona" rows="8"></textarea></label>
+    <label>我的时区<small>可空，如 Asia/Singapore；空着 = 手机的时区</small><input id="aTz" autocomplete="off"></label>
+    <p class="note">角色页里「你的名字」填了的话，那个角色以它为准。</p>
+  </div>
+</section>
+
+<section class="panel" id="pMem" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>记忆</b><button id="mSave" class="ok">保存</button></div>
+  <div class="pb">
+    <p class="note">长期记忆，一条一行，可以自己写。每次聊天都放进提示词【记忆】。</p>
+    <textarea id="mText" rows="10"></textarea>
+    <p class="note" id="mInfo"></p>
+    <button id="mSum">整理记忆</button>
+    <div id="mPrevBox" hidden>
+      <p class="note">预览：整理后的记忆（可以先改）。点「换上」才会替换上面那张。</p>
+      <textarea id="mPrev" rows="10"></textarea>
+      <div class="two"><button id="mDrop">不要</button><button id="mAccept">换上</button></div>
+    </div>
   </div>
 </section>
 

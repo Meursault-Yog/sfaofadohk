@@ -140,3 +140,24 @@ input, textarea { font: inherit; color: inherit; }
 
 #toast { position: fixed; left: 50%; top: 40%; transform: translateX(-50%); max-width: 80%; padding: 10px 16px; border-radius: 10px;
   background: rgba(0,0,0,.78); color: #fff; font-size: 14px; z-index: 70; text-align: center; }
+
+/* 第二轮：世界书 / 记忆 */
+.ph .back2 { text-align: left; color: var(--accent); }
+#memTip { font-size: 12px; text-align: center; padding: 6px 10px; background: var(--card); color: var(--accent); cursor: pointer; }
+#memTip[hidden] { display: none; }
+.bkrow { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: .5px solid var(--line); }
+.bkrow.off { opacity: .45; }
+.bkmain { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; }
+.bkmain b { font-weight: 500; font-size: 15px; }
+.bkmain small { color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bkrow input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
+#bkList details { border-bottom: .5px solid var(--line); }
+#bkList summary { padding: 11px 2px; font-weight: 600; cursor: pointer; }
+#bkList details .bkrow { padding-left: 14px; }
+#bkList details .bkrow:last-child { border-bottom: 0; }
+#mText, #mPrev { display: block; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 15px; line-height: 1.5; }
+#mPrev { border-color: var(--accent); }
+#mSum:disabled { opacity: .5; }
+.two { display: flex; gap: 10px; }
+.two button { flex: 1; padding: 12px; margin: 10px 0; border-radius: 12px; background: var(--card); }
+#mAccept { background: var(--accent); color: #fff; font-weight: 600; }

@@ -12,7 +12,16 @@ const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的�
 let S = loadSettings();
 let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
 let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
-let PREFS = { meAva: null, bg: null };
+const PREFS0 = () => ({ meAva: null, bg: null, about: { name: '', persona: '', tz: '' }, memory: '' });
+let PREFS = PREFS0();   // 头像、背景、关于我、长期记忆
+function normPrefs(x) {
+  const p = Object.assign(PREFS0(), x || {});
+  p.about = Object.assign(PREFS0().about, (x && x.about) || {});
+  if (typeof p.memory !== 'string') p.memory = '';
+  return p;
+}
+const MEM_TIP_AT = 60;      // 没整理的旧聊天超过这么多条，顶上出提示
+const MEM_BATCH = 200;      // 整理一次最多带多少条旧聊天
 let pending = [];  // 待发：{ text, img? }
 let quote = null;
 let busy = false;
@@ -108,7 +117,23 @@ function charClock(now) {
   } catch { return null; }
 }
 const charName = () => CHAR?.name || '角色';
-const userName = () => CHAR?.user || '我';
+const userName = () => CHAR?.user || PREFS.about?.name || '我';
+const memLines = () => (PREFS.memory || '').split('\n').map(s => s.trim()).filter(Boolean);
+function tzOk(z) { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; } }
+/* 你那边的时间：关于我里填了时区就按它，否则按手机 */
+function userClock(now) {
+  const z = (PREFS.about?.tz || '').trim();
+  if (z && tzOk(z)) {
+    const p = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: z }).format(now);
+    return { text: fmtFull(now, z), hour: parseInt(p, 10), note: '，' + z };
+  }
+  return { text: fmtFull(now), hour: now.getHours(), note: '' };
+}
+/* 不在最近上下文里、也还没整理进记忆的旧聊天 */
+function oldUnsummarized() {
+  const keep = Math.max(4, +S.ctx || 40);
+  return MSGS.slice(0, Math.max(0, MSGS.length - keep)).filter(m => !m.sum);
+}
 const shownName = () => CHAR?.remark || charName();
 
 /* ---------- 一行消息的格式（和宇宙之音小手机一样） ---------- */
@@ -154,7 +179,8 @@ function worldHits() {
 }
 function timeBlock(now) {
   const c = charName(), u = userName();
-  const lines = [`${u}那边现在是：${fmtFull(now)}（${partOfDay(now.getHours())}）`];
+  const uc = userClock(now);
+  const lines = [`${u}那边现在是：${uc.text}（${partOfDay(uc.hour)}${uc.note}）`];
   const cc = charClock(now);
   if (cc) lines.push(`${c}那边现在是：${cc.text}（${partOfDay(cc.hour)}，${cc.note}）`);
   // 「上一条」= 上一批（中间没隔着 TA 的回复的连发算一批）
@@ -174,6 +200,10 @@ function buildPrompt() {
   sys.push(`你是「${c}」，正在用手机聊天软件和${u}聊天。`);
   if (CHAR?.persona) sys.push('【' + c + '的设定】\n' + sub(CHAR.persona));
   if (CHAR?.scenario) sys.push('【场景】\n' + sub(CHAR.scenario));
+  const about = sub(PREFS.about?.persona || '').trim();
+  if (about) sys.push(`【关于${u}】\n` + about);
+  const mem = memLines();
+  if (mem.length) sys.push('【记忆】\n' + mem.map(sub).join('\n'));
   if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
   if (CHAR?.example) sys.push('【对话示例】\n' + sub(CHAR.example));
   sys.push('【时间】\n' + timeBlock(now));
@@ -207,7 +237,7 @@ function buildPrompt() {
     m.content = hasImg ? mergeText(m.parts) : m.parts.map(p => p.text).join('\n');
     delete m.parts;
   }
-  return { messages, hits: hits.length, at: now };
+  return { messages, hits: hits.length, hitNames: hits.map(e => e.name || e.keys[0] || '（无名）'), about: about.length, mem: mem.length, at: now };
 }
 /* 有图时 content 是数组；相邻的文字合成一段 */
 function mergeText(parts) {
@@ -221,11 +251,11 @@ function mergeText(parts) {
 }
 
 /* ---------- 调 AI ---------- */
-async function callApi(messages, onText) {
+async function callApi(messages, onText, streamOverride) {
   let url = (S.base || '').trim().replace(/\/+$/, '');
   if (!url) throw new Error('还没填 API 地址');
   if (!/\/chat\/completions$/.test(url)) url += '/chat/completions';
-  const stream = S.stream !== false;
+  const stream = streamOverride ?? (S.stream !== false);
   const r = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.key },
@@ -362,6 +392,9 @@ function header() {
     s = bits.join(' · ');
   }
   $('#hSub').textContent = s;
+  const n = CHAR ? oldUnsummarized().length : 0;
+  $('#memTip').hidden = n <= MEM_TIP_AT;
+  $('#memTip').textContent = `有 ${n} 条旧聊天还没整理进记忆 ›`;
   const list = $('#list');
   list.style.backgroundImage = PREFS.bg ? `url(${PREFS.bg})` : '';
 }
@@ -547,6 +580,8 @@ function openPanel(id) {
   if (id === 'pSettings') fillSettings();
   if (id === 'pChar') fillChar(CHAR || {});
   if (id === 'pPrompt') fillPrompt();
+  if (id === 'pAbout') fillAbout();
+  if (id === 'pMem') fillMem();
   $('#' + id).hidden = false;
 }
 const closePanels = () => document.querySelectorAll('.panel').forEach(p => p.hidden = true);
@@ -577,7 +612,135 @@ function fillChar(c) {
   $('#cName').value = c.name || ''; $('#cPersona').value = c.persona || ''; $('#cScenario').value = c.scenario || '';
   $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
   $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
-  $('#cBook').textContent = draftBook.length ? `📖 世界书 ${draftBook.length} 条（最近几条消息里出现关键词时才放进提示词）` : '';
+  $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
+  updateBookBtn();
+}
+
+/* ---------- 世界书 ---------- */
+let editIdx = -1;
+const openGroups = new Set();
+function updateBookBtn() { $('#cBook').textContent = `📖 世界书 ${(draftBook || []).length} 条 ›`; }
+const bookGroup = e => { const n = e.name || '', i = n.indexOf('·'); return i > 0 ? n.slice(0, i).trim() : ''; };
+async function commitBook() {
+  // 表单里还是同一个角色时，世界书改动直接存（不用再点角色的「保存」）
+  if (CHAR && $('#cName').value.trim() === CHAR.name) { CHAR.book = draftBook; await saveChar(); }
+  updateBookBtn();
+}
+function renderBook() {
+  const bk = draftBook || [];
+  $('#bkInfo').textContent = bk.length
+    ? `${bk.length} 条 · 启用 ${bk.filter(e => e.enabled).length} · 一直带上 ${bk.filter(e => e.constant).length}。最近几条消息里出现关键词时才放进提示词。`
+    : '还没有条目，点右上「＋ 新加」。';
+  const box = $('#bkList'); box.innerHTML = '';
+  const groups = new Map();
+  bk.forEach((e, i) => { const g = bookGroup(e); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(i); });
+  const fold = bk.length > 12 && groups.size > 1;
+  for (const [g, idxs] of groups) {
+    let host = box;
+    if (fold) {
+      const d = document.createElement('details'), s = document.createElement('summary');
+      s.textContent = `${g || '未分组'}（${idxs.length}）`;
+      d.open = openGroups.has(g);
+      d.ontoggle = () => d.open ? openGroups.add(g) : openGroups.delete(g);
+      d.append(s); box.append(d); host = d;
+    }
+    for (const i of idxs) host.append(bookRow(bk[i], i));
+  }
+}
+function bookRow(e, i) {
+  const r = document.createElement('div'); r.className = 'bkrow' + (e.enabled ? '' : ' off');
+  const t = document.createElement('button'); t.className = 'bkmain';
+  t.innerHTML = `<b>${esc(e.name || e.keys[0] || '（无名）')}</b><small>${e.constant ? '📌 一直带上' : esc(e.keys.join('、'))}</small>`;
+  t.onclick = () => openEntry(i);
+  const sw = document.createElement('input'); sw.type = 'checkbox'; sw.checked = e.enabled; sw.title = '启用';
+  sw.onchange = async () => { e.enabled = sw.checked; r.classList.toggle('off', !sw.checked); await commitBook(); };
+  r.append(t, sw); return r;
+}
+function openEntry(i) {
+  editIdx = i;
+  const e = i >= 0 ? draftBook[i] : { name: '', keys: [], content: '', constant: false, enabled: true };
+  $('#enName').value = e.name; $('#enKeys').value = e.keys.join(', '); $('#enContent').value = e.content;
+  $('#enConst').checked = e.constant; $('#enOn').checked = e.enabled;
+  $('#enDel').hidden = i < 0;
+  $('#pEntry').hidden = false;
+}
+async function saveEntry() {
+  const keys = $('#enKeys').value.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+  const content = $('#enContent').value.trim(), constant = $('#enConst').checked;
+  if (!content) { toast('内容不能空'); return; }
+  if (!keys.length && !constant) { toast('写个关键词，或者勾「一直带上」'); return; }
+  const old = editIdx >= 0 ? draftBook[editIdx] : {};
+  const e = Object.assign({}, old, { name: $('#enName').value.trim(), keys, content, constant, enabled: $('#enOn').checked, cs: !!old.cs });
+  draftBook = draftBook || [];
+  if (editIdx >= 0) draftBook[editIdx] = e; else draftBook.push(e);
+  const g = bookGroup(e); if (g) openGroups.add(g);
+  await commitBook(); $('#pEntry').hidden = true; renderBook();
+}
+async function delEntry() {
+  if (editIdx < 0 || !confirm(`删除「${draftBook[editIdx].name || draftBook[editIdx].keys[0] || '这条'}」？`)) return;
+  draftBook.splice(editIdx, 1);
+  await commitBook(); $('#pEntry').hidden = true; renderBook();
+}
+
+/* ---------- 关于我 ---------- */
+function fillAbout() {
+  const a = PREFS.about;
+  $('#aName').value = a.name; $('#aPersona').value = a.persona; $('#aTz').value = a.tz;
+}
+async function saveAbout() {
+  const tz = $('#aTz').value.trim();
+  if (tz && !tzOk(tz)) { toast('时区认不出：' + tz); return; }
+  PREFS.about = { name: $('#aName').value.trim(), persona: $('#aPersona').value.trim(), tz };
+  await savePrefs(); closePanels(); render(); toast('已保存');
+}
+
+/* ---------- 记忆 ---------- */
+let memDraft = null;   // { text, ids }：整理出来、还没换上的
+function fillMem() {
+  $('#mText').value = PREFS.memory;
+  const old = oldUnsummarized().length, done = MSGS.filter(m => m.sum).length;
+  $('#mInfo').textContent = `已整理 ${done} 条 · 还没整理的旧聊天 ${old} 条（最近 ${Math.max(4, +S.ctx || 40)} 条本来就会带上，不用整理）。` +
+    `「整理记忆」一次最多带 ${MEM_BATCH} 条，${isDemo() ? '现在是试玩，不联网' : '会花 token'}。`;
+  $('#mPrevBox').hidden = !memDraft;
+  if (memDraft) $('#mPrev').value = memDraft.text;
+}
+async function saveMemText() {
+  PREFS.memory = $('#mText').value.trim(); await savePrefs(); header(); toast('记忆已保存');
+}
+async function summarize() {
+  if (busy) return;
+  const old = oldUnsummarized().slice(0, MEM_BATCH);
+  if (!old.length) { toast('没有要整理的旧聊天'); return; }
+  const c = charName(), u = userName();
+  const day = m => { const d = new Date(m.ts); return `${d.getMonth() + 1}/${d.getDate()} ${hm(d)}`; };
+  const log = old.map(m => `[${day(m)}] ${m.role === 'user' ? u : c}：${m.img ? '[图片] ' : ''}${m.text}`).join('\n');
+  const cur = $('#mText').value.trim() || '（还没有）';
+  const messages = [
+    { role: 'system', content: `你在帮「${c}」整理和${u}之间的长期记忆。读【现有记忆】和一段【较早的聊天】，输出更新后的完整记忆清单：一条一行，不加编号或符号；保留仍然有效的旧条目，合并重复，补上新的重要事实（${u}的喜好、经历、约定、两人关系的变化、重要日期），尽量写上日期；不记闲聊细节；不超过 60 行。只输出清单本身。` },
+    { role: 'user', content: `【现有记忆】\n${cur}\n\n【较早的聊天（${old.length} 条）】\n${log}` },
+  ];
+  busy = true; setBusy();
+  const btn = $('#mSum'); btn.textContent = '整理中…'; btn.disabled = true;
+  try {
+    let text;
+    if (isDemo()) {
+      await new Promise(r => setTimeout(r, 600));
+      text = [...cur === '（还没有）' ? [] : cur.split('\n'), `（试玩）整理了 ${old.length} 条旧聊天：${day(old[0])} 到 ${day(old[old.length - 1])}`].join('\n');
+    } else text = await callApi(messages, () => {}, false);
+    text = text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')
+      .map(s => s.replace(/^\s*(?:[-*•·]|\d+[.、)）])\s*/, '').trim()).filter(Boolean).join('\n');
+    memDraft = { text, ids: old.map(m => m.id) };
+    fillMem(); $('#mPrevBox').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { toast('整理失败：' + e.message, 4000); }
+  finally { busy = false; setBusy(); btn.textContent = '整理记忆'; btn.disabled = false; }
+}
+async function acceptMem() {
+  if (!memDraft) return;
+  PREFS.memory = $('#mPrev').value.trim();
+  const ids = new Set(memDraft.ids);
+  MSGS.forEach(m => { if (ids.has(m.id)) m.sum = true; });
+  memDraft = null;
+  await savePrefs(); await saveMsgs(); fillMem(); header(); toast('记忆已换上');
 }
 async function saveCharForm() {
   const name = $('#cName').value.trim();
@@ -607,8 +770,10 @@ async function addFirst() {
 function fillPrompt() {
   if (!CHAR) { $('#pInfo').textContent = '还没有角色。'; $('#pBody').innerHTML = ''; return; }
   const p = buildPrompt();
-  $('#pInfo').textContent = `下一次发送会带上这些（共 ${p.messages.length} 段，世界书命中 ${p.hits} 条，看图${S.vision ? '开' : '关'}）。` +
-    (lastPrompt ? ` 上一次真正发出是 ${hm(lastPrompt.at)}。` : '');
+  $('#pInfo').innerHTML = esc(`下一次发送会带上这些（共 ${p.messages.length} 段，看图${S.vision ? '开' : '关'}）。` +
+    (lastPrompt ? ` 上一次真正发出是 ${hm(lastPrompt.at)}。` : '')) + '<br>' +
+    esc(`【关于${userName()}】${p.about ? p.about + ' 字' : '空'} · 【记忆】${p.mem} 条 · 【相关设定】命中 ${p.hits} 条`) +
+    (p.hits ? '：' + esc(p.hitNames.join('、')) : '');
   const body = $('#pBody'); body.innerHTML = '';
   for (const m of p.messages) {
     const d = document.createElement('div'); d.className = 'pmsg';
@@ -717,7 +882,7 @@ async function importCard(file) {
 /* ---------- 备份 ---------- */
 function backupJson() {
   const s = Object.assign({}, S); delete s.key;
-  return JSON.stringify({ app: 'chuanyin-phone', version: 2, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS });
+  return JSON.stringify({ app: 'chuanyin-phone', version: 3, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS });
 }
 async function exportAll() {
   const d = new Date();
@@ -736,7 +901,7 @@ async function importBackup(file, skipConfirm) {
   if (j.app !== 'chuanyin-phone') throw new Error('不是传音的备份文件');
   if (!skipConfirm && !confirm(`用这份备份覆盖当前全部数据？\n（${j.char?.name || '无角色'}，${(j.msgs || []).length} 条消息）`)) return false;
   CHAR = j.char || null; MSGS = Array.isArray(j.msgs) ? j.msgs : [];
-  PREFS = Object.assign({ meAva: null, bg: null }, j.prefs || {});
+  PREFS = normPrefs(j.prefs);
   if (j.settings) { const key = S.key; S = Object.assign({}, DEFAULTS, j.settings, { key }); saveSettings(); applyTheme(); }
   await saveChar(); await saveMsgs(); await savePrefs();
   closePanels(); render(); toast('已恢复');
@@ -803,6 +968,18 @@ function bind() {
     MSGS = []; if (CHAR?.first?.trim()) await addFirst(); else await saveMsgs();
     closePanels(); render();
   };
+  $('#cBook').onclick = () => { renderBook(); $('#pBook').hidden = false; };
+  $('#bkBack').onclick = () => $('#pBook').hidden = true;
+  $('#bkAdd').onclick = () => openEntry(-1);
+  $('#enBack').onclick = () => $('#pEntry').hidden = true;
+  $('#enSave').onclick = saveEntry;
+  $('#enDel').onclick = delEntry;
+  $('#aSave').onclick = saveAbout;
+  $('#mSave').onclick = saveMemText;
+  $('#mSum').onclick = summarize;
+  $('#mAccept').onclick = acceptMem;
+  $('#mDrop').onclick = () => { memDraft = null; fillMem(); };
+  $('#memTip').onclick = () => openPanel('pMem');
   $('#bExport').onclick = exportAll;
   $('#bImport').onclick = pick($('#bFile'), importBackup);
   setInterval(header, 60e3);
@@ -813,7 +990,7 @@ async function boot() {
   try {
     CHAR = (await kvGet('char')) || null;
     MSGS = (await kvGet('msgs')) || [];
-    PREFS = Object.assign({ meAva: null, bg: null }, (await kvGet('prefs')) || {});
+    PREFS = normPrefs(await kvGet('prefs'));
   } catch (e) { toast('本地数据库打不开：' + e.message, 5000); }
   render();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
