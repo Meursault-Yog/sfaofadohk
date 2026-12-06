@@ -140,7 +140,10 @@ const shownName = () => CHAR?.remark || charName();
 function parseLine(raw) {
   let t = String(raw || ''), q = null, m;
   if ((m = t.match(/^\[引用\s*([^\]]*)\]\s*([\s\S]*)$/))) { q = m[1]; t = m[2]; }
-  const r = { kind: 'text', text: t, quote: q };
+  let tr = null;
+  const mt = t.match(/\s*[〔【（(]译[:：]\s*([\s\S]*?)[〕】）)]\s*$/);
+  if (mt) { tr = mt[1].trim() || null; t = t.slice(0, mt.index); }
+  const r = { kind: 'text', text: t, quote: q, tr };
   if ((m = t.match(/^\[语音\s*(\d+)\s*["″”'秒]?\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'voice', sec: +m[1], text: m[2] });
   else if ((m = t.match(/^\[图片\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'pic', text: m[1] });
   else if ((m = t.match(/^\[转账\s*([\d.]+)\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'transfer', amount: m[1], text: m[2] });
@@ -152,18 +155,19 @@ function parseLine(raw) {
 }
 function bubbleInner(m, p) {
   const qt = p.quote ? `<div class="qt">${esc(p.quote)}</div>` : '';
+  const trv = p.tr ? `<div class="reveal tr"><span>${esc(p.tr)}</span>${canSpeak() ? '<button class="say" aria-label="读出来">🔊</button>' : ''}</div>` : '';
   switch (p.kind) {
     case 'voice': {
       const w = Math.min(14, 3 + Math.round(p.sec / 4));
       return qt + `<div class="voice"><span>▶︎</span><span class="wave">${'❘'.repeat(w)}</span><span>${p.sec}″</span></div>` +
-        (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '');
+        (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '') + trv;
     }
-    case 'pic': return qt + `<div class="pic">🖼 <span>图片</span></div>` + (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '');
+    case 'pic': return qt + `<div class="pic">🖼 <span>图片</span></div>` + (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '') + trv;
     case 'transfer': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">${esc(p.text || '转账')}</div>`;
     case 'recv': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已收款</div>`;
     case 'return': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已退回</div>`;
     case 'sticker': return `<span class="stk">[表情] ${esc(p.text)}</span>`;
-    default: return qt + esc(p.text);
+    default: return qt + esc(p.text) + trv;
   }
 }
 
@@ -218,6 +222,9 @@ function buildPrompt() {
 [引用 对方原话] 你的回复
 不要替${u}说话。`);
 
+  const lang = (CHAR?.lang || '').trim();
+  if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
+    (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
   const hist = MSGS.slice(-Math.max(4, +S.ctx || 40));
   const imgIds = new Set(hist.filter(m => m.img).slice(-MAX_IMG_IN_PROMPT).map(m => m.id));
   const messages = [{ role: 'system', content: sys.join('\n\n') }];
@@ -299,6 +306,7 @@ async function demoReply(p, onText) {
   const lines = [`（试玩）收到你 ${mine.length} 条${last ? '：「' + last.text.slice(0, 30) + '」' : ''}`];
   if (imgs) lines.push(`看到 ${imgs} 张图了（试玩不会真的看${S.vision ? '' : '；「模型能看图」也没开'}）`);
   if (pay) lines.push(`[收款 ${pay.amount}]`);
+  if (CHAR?.lang && CHAR.translate) lines.push('こんばんは、これは試遊モードだよ〔译：晚上好，这是试玩模式哦〕');
   lines.push(`[语音 4"] 现在是${partOfDay(now.getHours())} ${hm(now)}，世界书命中 ${p.hits} 条`);
   const full = lines.join('\n');
   await new Promise(r => setTimeout(r, 500));
@@ -312,8 +320,11 @@ async function demoReply(p, onText) {
 function splitReply(text) {
   const nm = charName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pre = new RegExp(`^(?:${nm}|${esc('TA')})\\s*[:：]\\s*`);
-  return text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')
-    .map(s => s.trim().replace(pre, '')).filter(Boolean);
+  const out = [];
+  for (const l of text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map(s => s.trim().replace(pre, '')).filter(Boolean)) {
+    if (/^[〔【（(]译[:：]/.test(l) && out.length) out[out.length - 1] += l; else out.push(l);
+  }
+  return out;
 }
 
 async function generate() {
@@ -426,7 +437,10 @@ function msgRow(m, p, runEnd, opts = {}) {
     if (['transfer', 'recv', 'return'].includes(p.kind)) b.classList.add('card');
     if (p.kind !== 'transfer' && b.classList.contains('card')) b.classList.add('done');
     b.innerHTML = bubbleInner(m, p);
-    if (p.kind === 'voice' || p.kind === 'pic') b.onclick = () => b.classList.toggle('open');
+    if (p.kind === 'voice' || p.kind === 'pic' || p.tr) b.onclick = e => {
+      if (e.target.closest('.say')) { e.stopPropagation(); speak(p.text); return; }
+      b.classList.toggle('open');
+    };
   }
   col.append(b);
   if (opts.payBtns) {
@@ -520,7 +534,7 @@ function longPress(el, fn) {
 }
 function plainOf(m, p) {
   if (m.img) return '[图片]' + (m.text ? ' ' + m.text : '');
-  return p.kind === 'text' ? p.text : m.text;
+  return p.kind === 'text' ? p.text : m.text.replace(/\s*[〔【（(]译[:：]\s*([\s\S]*?)[〕】）)]\s*$/, '');
 }
 function bubbleActions(m, p) {
   if (busy) return;
@@ -539,6 +553,31 @@ function setQuote(t) {
 function viewImage(src) { const v = $('#viewer'); v.querySelector('img').src = src; v.hidden = false; }
 function autoGrow() {
   const el = $('#input'); el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 112) + 'px';
+}
+
+/* ---------- 读出来（浏览器自带的声音，不花 token） ---------- */
+const LANGS = { '日语': 'ja-JP', '日文': 'ja-JP', '日本語': 'ja-JP', 'japanese': 'ja-JP', '英语': 'en-US', '英文': 'en-US', 'english': 'en-US',
+  '韩语': 'ko-KR', '韩文': 'ko-KR', '한국어': 'ko-KR', 'korean': 'ko-KR', '法语': 'fr-FR', 'french': 'fr-FR', '德语': 'de-DE', 'german': 'de-DE',
+  '西班牙语': 'es-ES', 'spanish': 'es-ES', '俄语': 'ru-RU', '意大利语': 'it-IT', '粤语': 'zh-HK', '中文': 'zh-CN' };
+function langCode() {
+  const l = (CHAR?.lang || '').trim();
+  if (!l) return '';
+  if (/^[a-z]{2,3}(-[a-z]{2,4})?$/i.test(l)) return l;
+  return LANGS[l.toLowerCase()] || '';
+}
+function pickVoice() {
+  const code = langCode();
+  if (!code || !('speechSynthesis' in window)) return null;
+  const norm = s => s.replace('_', '-').toLowerCase();
+  const vs = speechSynthesis.getVoices().filter(v => norm(v.lang).startsWith(code.slice(0, 2).toLowerCase()));
+  return vs.find(v => norm(v.lang) === code.toLowerCase()) || vs[0] || null;
+}
+const canSpeak = () => !!pickVoice();
+function speak(text) {
+  const v = pickVoice(); if (!v || !text) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = 0.95;
+  speechSynthesis.speak(u);
 }
 
 /* ---------- 底部弹出 ---------- */
@@ -612,6 +651,7 @@ function fillChar(c) {
   $('#cName').value = c.name || ''; $('#cPersona').value = c.persona || ''; $('#cScenario').value = c.scenario || '';
   $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
   $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
+  $('#cLang').value = c.lang || ''; $('#cTrans').checked = !!c.translate;
   $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
   updateBookBtn();
 }
@@ -756,6 +796,7 @@ async function saveCharForm() {
     name, remark: !isNew && name === CHAR.name ? CHAR.remark || '' : '', avatar: draftAvatar,
     persona: $('#cPersona').value, scenario: $('#cScenario').value,
     first: $('#cFirst').value, example: $('#cExample').value, user: $('#cUser').value.trim(), tz, book: draftBook || [],
+    lang: $('#cLang').value.trim(), translate: $('#cTrans').checked,
   };
   await saveChar();
   if ((isNew || !MSGS.length) && CHAR.first.trim()) await addFirst();
@@ -874,6 +915,7 @@ async function importCard(file) {
     persona: [d.system_prompt, persona].filter(Boolean).join('\n\n'), scenario: d.scenario || '',
     first: d.first_mes || '', example: d.mes_example || '',
     user: $('#cUser').value || CHAR?.user || '', tz: $('#cTz').value || CHAR?.tz || '',
+    lang: $('#cLang').value || CHAR?.lang || '', translate: $('#cTrans').checked,
     book: normBook(d.character_book),
   });
   toast('已读入，检查一下再点「保存」');
@@ -987,6 +1029,7 @@ function bind() {
 
 async function boot() {
   bind(); applyTheme();
+  if ('speechSynthesis' in window) speechSynthesis.addEventListener?.('voiceschanged', () => { if (CHAR?.lang && !busy) render(); });
   try {
     CHAR = (await kvGet('char')) || null;
     MSGS = (await kvGet('msgs')) || [];
