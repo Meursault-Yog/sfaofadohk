@@ -211,3 +211,27 @@ input, textarea { font: inherit; color: inherit; }
 .cardBtns { left: 8px; justify-content: space-between; pointer-events: none; }
 .cardBtns > * { pointer-events: auto; }
 .cardBtns .demoTag[hidden] + #bMenu { margin-left: auto; }
+
+/* 第五轮：顶部固定、紧凑；封面可调位置；朗读声音 */
+#top { flex: none; }
+#cover { position: relative; overflow: hidden; height: calc(var(--sat) + 8dvh); }
+#coverImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#coverImg[hidden] { display: none; }
+#card { margin: -30px 10px 6px; padding: 8px 12px 7px; z-index: 1; }
+.pair { margin-top: 0; }
+.bigav .av, .bigav .av0 { width: 46px; height: 46px; font-size: 17px; }
+.pulse { width: 108px; height: 28px; }
+#hName { margin-top: 2px; font-size: 15px; }
+#hSig { font-size: 12px; margin-top: 0; }
+#hTags { margin-top: 4px; }
+#hSub { margin-top: 5px; padding-top: 5px; }
+#mini { display: none !important; }
+#crBox { position: relative; overflow: hidden; border-radius: 12px; touch-action: none; background: var(--card); cursor: grab; margin: 8px 0; }
+#crImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+.pb select { display: block; width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font-size: 16px; }
+#cover { height: calc(var(--sat) + 4dvh); }
+#card { margin-top: -22px; padding: 6px 12px 6px; }
+.bigav .av, .bigav .av0 { width: 42px; height: 42px; }
+.pulse { height: 24px; }
+#hTags { margin-top: 3px; } #hTags span { padding: 1px 7px; }
+#hSub { margin-top: 4px; padding-top: 4px; }

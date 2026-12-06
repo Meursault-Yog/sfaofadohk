@@ -6,13 +6,13 @@
 
 const $ = s => document.querySelector(s);
 const SKEY = 'chuanyin.settings';
-const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '' };
+const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '', voice: '' };
 const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的只写「[图片]」
 
 let S = loadSettings();
 let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
 let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
-const PREFS0 = () => ({ meAva: null, bg: null, cover: null, about: { name: '', persona: '', tz: '' }, memory: '' });
+const PREFS0 = () => ({ meAva: null, bg: null, cover: null, coverPos: null, about: { name: '', persona: '', tz: '' }, memory: '' });
 let PREFS = PREFS0();   // 头像、背景、关于我、长期记忆
 function normPrefs(x) {
   const p = Object.assign(PREFS0(), x || {});
@@ -478,17 +478,15 @@ function header() {
   }
   $('#hSub').textContent = s;
   $('#miniSub').textContent = busy ? '正在输入…' : '';
-  $('#cover').style.backgroundImage = PREFS.cover ? `url(${PREFS.cover})` : '';
+  const ci = $('#coverImg');
+  if (PREFS.cover) { ci.src = PREFS.cover; ci.hidden = false; applyPos(ci, PREFS.coverPos); } else { ci.removeAttribute('src'); ci.hidden = true; }
   $('#scroller').style.backgroundImage = PREFS.bg ? `url(${PREFS.bg})` : '';
   const n = CHAR ? oldUnsummarized().length : 0;
   $('#memTip').hidden = n <= MEM_TIP_AT;
   $('#memTip').textContent = `有 ${n} 条旧聊天还没整理进记忆 ›`;
 }
 function scrollEnd() { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; }
-function onScroll() {   // 卡片滚出去了 → 出细顶栏
-  const sc = $('#scroller'), c = $('#card');
-  $('#mini').hidden = sc.scrollTop < c.offsetTop + c.offsetHeight - 40;
-}
+function onScroll() {}   // 顶部现在固定，不再收起成细栏
 function avatarEl(me) {
   const src = me ? PREFS.meAva : CHAR?.avatar;
   if (src) { const i = document.createElement('img'); i.className = 'av'; i.src = src; return i; }
@@ -652,19 +650,67 @@ function langCode() {
   if (/^[a-z]{2,3}(-[a-z]{2,4})?$/i.test(l)) return l;
   return LANGS[l.toLowerCase()] || '';
 }
-function pickVoice() {
-  const code = langCode();
-  if (!code || !('speechSynthesis' in window)) return null;
-  const norm = s => s.replace('_', '-').toLowerCase();
-  const vs = speechSynthesis.getVoices().filter(v => norm(v.lang).startsWith(code.slice(0, 2).toLowerCase()));
-  return vs.find(v => norm(v.lang) === code.toLowerCase()) || vs[0] || null;
+const vnorm = x => x.replace('_', '-').toLowerCase();
+function voicesFor(code) {
+  if (!code || !('speechSynthesis' in window)) return [];
+  const p = code.slice(0, 2).toLowerCase();
+  return speechSynthesis.getVoices().filter(v => vnorm(v.lang).startsWith(p));
 }
+function pickVoice(uri = S.voice) {
+  const code = langCode(), vs = voicesFor(code);
+  return vs.find(v => uri && v.voiceURI === uri) || vs.find(v => vnorm(v.lang) === code.toLowerCase()) || vs[0] || null;
+}
+function fillVoices() {
+  const sel = $('#sVoice'), code = langCode(), vs = voicesFor(code);
+  sel.innerHTML = '';
+  const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); };
+  if (!code) { add('', '先在角色页填「TA 说的语言」'); sel.disabled = true; return; }
+  sel.disabled = !vs.length;
+  add('', vs.length ? `默认（${vs[0].name}）` : `这台设备没有给网页用的${CHAR.lang}声音`);
+  vs.forEach(v => add(v.voiceURI, `${v.name}（${v.lang}）`));
+  sel.value = vs.some(v => v.voiceURI === S.voice) ? S.voice : '';
+}
+const SAMPLE = { ja: 'こんにちは、聞こえる？', ko: '안녕, 들려?', en: 'Hi, can you hear me?', fr: 'Salut, tu m’entends ?', de: 'Hallo, hörst du mich?', es: 'Hola, ¿me oyes?' };
 const canSpeak = () => !!pickVoice();
-function speak(text) {
-  const v = pickVoice(); if (!v || !text) return;
+function speak(text, uri) {
+  const v = pickVoice(uri); if (!v || !text) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = 0.95;
   speechSynthesis.speak(u);
+}
+
+/* ---------- 封面位置 ---------- */
+function applyPos(img, p) {
+  p = p || { x: 50, y: 50, z: 1 };
+  img.style.objectPosition = img.style.transformOrigin = `${p.x}% ${p.y}%`;
+  img.style.transform = `scale(${p.z})`;
+}
+let crop = null;
+function openCrop() {
+  if (!PREFS.cover) { toast('先换一张封面'); return; }
+  closeSheets();
+  crop = Object.assign({ x: 50, y: 50, z: 1 }, PREFS.coverPos || {});
+  $('#pCrop').hidden = false;
+  const box = $('#crBox'), cv = $('#cover');
+  box.style.height = Math.round(cv.offsetHeight / cv.offsetWidth * box.clientWidth) + 'px';
+  $('#crImg').src = PREFS.cover; $('#crZoom').value = crop.z; applyPos($('#crImg'), crop);
+}
+function bindCrop() {
+  const box = $('#crBox'), img = $('#crImg');
+  let st = null;
+  const clamp = v => Math.max(0, Math.min(100, v));
+  box.addEventListener('pointerdown', e => { st = { px: e.clientX, py: e.clientY, x: crop.x, y: crop.y }; box.setPointerCapture(e.pointerId); });
+  box.addEventListener('pointermove', e => {
+    if (!st) return;
+    crop.x = clamp(st.x - (e.clientX - st.px) / box.clientWidth * 100 / crop.z);
+    crop.y = clamp(st.y - (e.clientY - st.py) / box.clientHeight * 100 / crop.z);
+    applyPos(img, crop);
+  });
+  ['pointerup', 'pointercancel'].forEach(ev => box.addEventListener(ev, () => st = null));
+  $('#crZoom').oninput = e => { crop.z = +e.target.value; applyPos(img, crop); };
+  $('#crReset').onclick = () => { crop = { x: 50, y: 50, z: 1 }; $('#crZoom').value = 1; applyPos(img, crop); };
+  $('#crCancel').onclick = () => $('#pCrop').hidden = true;
+  $('#crSave').onclick = async () => { PREFS.coverPos = crop; await savePrefs(); header(); $('#pCrop').hidden = true; };
 }
 
 /* ---------- 底部弹出 ---------- */
@@ -718,11 +764,13 @@ function fillSettings() {
   $('#sVision').checked = !!S.vision;
   $('#sTemp').value = S.temp; $('#sTempOut').textContent = S.temp;
   $('#sCtx').value = S.ctx; $('#sStream').checked = S.stream !== false;
+  fillVoices();
 }
 function saveSettingsForm() {
   const hadKey = !!S.key, wasAuto = S.demo === null || S.demo === undefined;
   S.base = $('#sBase').value.trim(); S.key = $('#sKey').value.trim(); S.model = $('#sModel').value.trim();
   S.vision = $('#sVision').checked;
+  if (!$('#sVoice').disabled) S.voice = $('#sVoice').value;
   S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 40); S.stream = $('#sStream').checked;
   const demo = $('#sDemo').checked;
   // 第一次填上钥匙、又没手动动过开关 → 保持「自动」，于是试玩自动关掉
@@ -1087,10 +1135,17 @@ function bind() {
       if (PREFS.cover && confirm('换回默认封面？（取消 = 换一张）')) { PREFS.cover = null; savePrefs(); header(); return; }
       $('#coverFile').click();
     },
+    coverPos: openCrop,
     find: findByTime,
     tokens: tokenSheet,
   };
-  pick($('#coverFile'), async f => { PREFS.cover = await shrinkImage(f, 1200, 0.82); await savePrefs(); header(); });
+  pick($('#coverFile'), async f => { PREFS.cover = await shrinkImage(f, 1400, 0.85); PREFS.coverPos = null; await savePrefs(); header(); openCrop(); });
+  bindCrop();
+  $('#sVoiceTry').onclick = () => {
+    const v = pickVoice($('#sVoice').value);
+    if (!v) { toast('没有可用的声音'); return; }
+    speak(SAMPLE[langCode().slice(0, 2).toLowerCase()] || CHAR?.name || '你好', $('#sVoice').value);
+  };
   pick($('#bgFile'), async f => { PREFS.bg = await shrinkImage(f, 1200, 0.8); await savePrefs(); header(); });
   document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { closeSheets(); acts[b.dataset.act](); });
   $('#viewer').onclick = () => $('#viewer').hidden = true;
@@ -1124,7 +1179,7 @@ function bind() {
 
 async function boot() {
   bind(); applyTheme();
-  if ('speechSynthesis' in window) speechSynthesis.addEventListener?.('voiceschanged', () => { if (CHAR?.lang && !busy) render(); });
+  if ('speechSynthesis' in window) speechSynthesis.addEventListener?.('voiceschanged', () => { if (!$('#pSettings').hidden) fillVoices(); if (CHAR?.lang && !busy) render(); });
   try {
     CHAR = (await kvGet('char')) || null;
     MSGS = (await kvGet('msgs')) || [];
