@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#f6f6f8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="传音">
+<title>传音</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <span id="demoTag" hidden>试玩</span>
+    <div id="hMid">
+      <img id="hAvatar" alt=""><span id="hAv0"></span>
+      <button id="hName" title="点一下改备注">传音</button>
+      <div id="hSub"></div>
+    </div>
+    <button id="bMenu" class="icon" aria-label="菜单">⋯</button>
+  </header>
+
+  <main id="list"></main>
+
+  <footer id="bar">
+    <div id="quoteBar" hidden><span>❝</span><span id="quoteText"></span><button id="quoteX" aria-label="取消引用">✕</button></div>
+    <div class="inrow">
+      <div class="tools">
+        <button class="icon" id="tVoice" title="语音条">🎙</button>
+        <button class="icon" id="tImg" title="发图片">🖼</button>
+        <button class="icon" id="tPay" title="转账">💰</button>
+        <button class="icon" id="bRegen" title="重说">↻</button>
+      </div>
+      <textarea id="input" rows="1" placeholder="iMessage" enterkeyhint="enter"></textarea>
+      <button id="bSend" aria-label="发送">↑</button>
+    </div>
+    <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 删除</div>
+    <input id="imgFile" type="file" accept="image/*" multiple hidden>
+  </footer>
+</div>
+
+<div id="menu" class="sheet" hidden>
+  <button data-open="pChar">👤 角色</button>
+  <button data-open="pSettings">⚙︎ 设置</button>
+  <button data-act="meAva">换我的头像</button>
+  <button data-act="bg">换聊天背景</button>
+  <button data-act="theme" id="mTheme">深色手机</button>
+  <button data-act="find">按时间查找</button>
+  <button data-act="tokens">Token 用量</button>
+  <button data-open="pPrompt">🔍 看提示词</button>
+  <button data-open="pBackup">💾 备份</button>
+  <button data-close>取消</button>
+</div>
+<div id="sheet" class="sheet" hidden></div>
+<div id="shade" hidden></div>
+<div id="viewer" hidden><img alt=""></div>
+<input id="meAvFile" type="file" accept="image/*" hidden>
+<input id="bgFile" type="file" accept="image/*" hidden>
+
+<section class="panel" id="pSettings" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>设置</b><button id="sSave" class="ok">保存</button></div>
+  <div class="pb">
+    <label class="row switch"><span>试玩模式<small>不联网，回声假回复</small></span><input type="checkbox" id="sDemo"></label>
+    <label>API 地址<small>OpenAI 兼容，填到 /v1 为止</small><input id="sBase" type="url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
+    <label>API Key<input id="sKey" type="password" autocomplete="off" placeholder="sk-…"></label>
+    <p class="note">🔒 钥匙只存在这台手机里，只发给你上面填的地址。</p>
+    <label>模型名<input id="sModel" autocomplete="off" placeholder="例如 gpt-4o-mini"></label>
+    <label class="row switch"><span>模型能看图<small>关着时图片只发「[图片]」两个字</small></span><input type="checkbox" id="sVision"></label>
+    <label>温度 <output id="sTempOut"></output><input id="sTemp" type="range" min="0" max="2" step="0.05"></label>
+    <label>带进提示词的消息条数<input id="sCtx" type="number" min="4" max="400" step="1"></label>
+    <label class="row switch"><span>流式输出</span><input type="checkbox" id="sStream"></label>
+  </div>
+</section>
+
+<section class="panel" id="pChar" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>角色</b><button id="cSave" class="ok">保存</button></div>
+  <div class="pb">
+    <div class="imp">
+      <button id="cImport">导入角色卡（JSON / PNG）</button>
+      <input id="cFile" type="file" accept=".json,.png,application/json,image/png" hidden>
+    </div>
+    <div class="avrow">
+      <img id="cAvPrev" alt="">
+      <button id="cAvBtn">换 TA 的头像</button>
+      <input id="cAvFile" type="file" accept="image/*" hidden>
+    </div>
+    <label>名字<input id="cName" autocomplete="off"></label>
+    <label>设定<small>人设、性格、说话方式</small><textarea id="cPersona" rows="6"></textarea></label>
+    <label>场景<small>可空</small><textarea id="cScenario" rows="3"></textarea></label>
+    <label>开场白<small>新聊天时 TA 先说的话，一行一条</small><textarea id="cFirst" rows="3"></textarea></label>
+    <label>对话示例<small>可空</small><textarea id="cExample" rows="3"></textarea></label>
+    <label>你的名字<small>TA 怎么称呼你</small><input id="cUser" autocomplete="off"></label>
+    <label>TA 的时区 / 时差<small>如 Asia/Tokyo，或 +3（比你快 3 小时）；空着=同一时区</small><input id="cTz" autocomplete="off"></label>
+    <div id="cBook" class="note"></div>
+    <button id="cClear" class="danger">清空聊天记录</button>
+  </div>
+</section>
+
+<section class="panel" id="pPrompt" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>看提示词</b><span></span></div>
+  <div class="pb"><p class="note" id="pInfo"></p><div id="pBody"></div></div>
+</section>
+
+<section class="panel" id="pBackup" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>备份</b><span></span></div>
+  <div class="pb">
+    <p class="warn">⚠️ 所有聊天都只存在这台手机的浏览器里。清除 Safari 的网站数据、或删掉主屏幕图标，记录会全部丢失。请常导出备份。</p>
+    <button id="bExport">导出全部（JSON）</button>
+    <p class="note">导出文件不含 API Key；图片也在里面，所以可能比较大。</p>
+    <button id="bImport">从备份导入（会覆盖当前）</button>
+    <input id="bFile" type="file" accept=".json,application/json" hidden>
+  </div>
+</section>
+
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

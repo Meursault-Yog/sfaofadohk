@@ -1,0 +1,822 @@
+'use strict';
+/* 传音 · 手机版 —— 纯前端。数据只在这台设备上：设置在 localStorage，角色、聊天、图片在 IndexedDB。
+   除了你自己填的 AI 地址，不向任何地方发东西。
+   聊天的样子和用法照着宇宙之音的小手机：一行一个气泡、回车先排进待发、↑ 一起发出去、
+   [语音] [图片] [转账] [收款] [退回] [撤回] [引用] [表情] 这些格式。 */
+
+const $ = s => document.querySelector(s);
+const SKEY = 'chuanyin.settings';
+const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '' };
+const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的只写「[图片]」
+
+let S = loadSettings();
+let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
+let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
+let PREFS = { meAva: null, bg: null };
+let pending = [];  // 待发：{ text, img? }
+let quote = null;
+let busy = false;
+let lastPrompt = null;
+
+/* ---------- 存储 ---------- */
+function loadSettings() {
+  try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(SKEY) || '{}')); }
+  catch { return Object.assign({}, DEFAULTS); }
+}
+function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch { toast('设置存不进去（隐私模式？）'); } }
+const isDemo = () => (S.demo === null || S.demo === undefined) ? !S.key : !!S.demo;
+
+let dbp = null;
+function db() {
+  return dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('chuanyin-phone', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function kvGet(k) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const q = d.transaction('kv').objectStore('kv').get(k);
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+}
+async function kvSet(k, v) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const t = d.transaction('kv', 'readwrite');
+    t.objectStore('kv').put(v, k);
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+  });
+}
+const saveChar = () => kvSet('char', CHAR);
+const saveMsgs = () => kvSet('msgs', MSGS);
+const savePrefs = () => kvSet('prefs', PREFS);
+
+/* ---------- 小工具 ---------- */
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad = n => String(n).padStart(2, '0');
+const hm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const WEEK = '日一二三四五六';
+const kTok = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+const estTok = s => Math.round(s.length * 0.75);
+function toast(t, ms = 1800) {
+  const el = $('#toast'); el.textContent = t; el.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.hidden = true, ms);
+}
+function dayLabel(d) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - x) / 864e5);
+  if (diff === 0) return '今天';
+  if (diff === 1) return '昨天';
+  const s = `${d.getMonth() + 1}月${d.getDate()}日 星期${WEEK[d.getDay()]}`;
+  return d.getFullYear() === t.getFullYear() ? s : d.getFullYear() + '年' + s;
+}
+function fmtFull(d, timeZone) {
+  const o = { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', hour: '2-digit', minute: '2-digit', hour12: false };
+  if (timeZone) o.timeZone = timeZone;
+  return new Intl.DateTimeFormat('zh-CN', o).format(d);
+}
+function partOfDay(h) {
+  return h < 5 ? '深夜' : h < 8 ? '清晨' : h < 11 ? '上午' : h < 13 ? '中午' : h < 18 ? '下午' : h < 23 ? '晚上' : '深夜';
+}
+function ago(ms) {
+  const m = Math.max(0, Math.round(ms / 6e4));
+  if (m < 1) return '不到 1 分钟';
+  if (m < 60) return m + ' 分钟';
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 24) return h + ' 小时' + (mm ? ' ' + mm + ' 分钟' : '');
+  const d = Math.floor(h / 24), hh = h % 24;
+  return d + ' 天' + (hh ? ' ' + hh + ' 小时' : '');
+}
+/* TA 那边的时间：IANA 时区名，或相对你的小时差（如 +3 / -5.5） */
+function charClock(now) {
+  const z = (CHAR?.tz || '').trim();
+  if (!z) return null;
+  if (/^[+-]?\d+(\.\d+)?$/.test(z)) {
+    const h = parseFloat(z);
+    const d = new Date(now.getTime() + h * 36e5);
+    return { text: fmtFull(d), hm: hm(d), hour: d.getHours(), note: h === 0 ? '和你同一时间' : `比你${h > 0 ? '快' : '慢'} ${Math.abs(h)} 小时` };
+  }
+  try {
+    const text = fmtFull(now, z);
+    const p = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: z }).format(now);
+    return { text, hm: p, hour: parseInt(p, 10), note: z };
+  } catch { return null; }
+}
+const charName = () => CHAR?.name || '角色';
+const userName = () => CHAR?.user || '我';
+const shownName = () => CHAR?.remark || charName();
+
+/* ---------- 一行消息的格式（和宇宙之音小手机一样） ---------- */
+function parseLine(raw) {
+  let t = String(raw || ''), q = null, m;
+  if ((m = t.match(/^\[引用\s*([^\]]*)\]\s*([\s\S]*)$/))) { q = m[1]; t = m[2]; }
+  const r = { kind: 'text', text: t, quote: q };
+  if ((m = t.match(/^\[语音\s*(\d+)\s*["″”'秒]?\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'voice', sec: +m[1], text: m[2] });
+  else if ((m = t.match(/^\[图片\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'pic', text: m[1] });
+  else if ((m = t.match(/^\[转账\s*([\d.]+)\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'transfer', amount: m[1], text: m[2] });
+  else if ((m = t.match(/^\[收款\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'recv', amount: m[1] });
+  else if ((m = t.match(/^\[退回\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'return', amount: m[1] });
+  else if (/^\[撤回\]/.test(t)) r.kind = 'recall';
+  else if ((m = t.match(/^\[表情\s*([^\]]+)\]/))) Object.assign(r, { kind: 'sticker', text: m[1] });
+  return r;
+}
+function bubbleInner(m, p) {
+  const qt = p.quote ? `<div class="qt">${esc(p.quote)}</div>` : '';
+  switch (p.kind) {
+    case 'voice': {
+      const w = Math.min(14, 3 + Math.round(p.sec / 4));
+      return qt + `<div class="voice"><span>▶︎</span><span class="wave">${'❘'.repeat(w)}</span><span>${p.sec}″</span></div>` +
+        (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '');
+    }
+    case 'pic': return qt + `<div class="pic">🖼 <span>图片</span></div>` + (p.text ? `<div class="reveal">${esc(p.text)}</div>` : '');
+    case 'transfer': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">${esc(p.text || '转账')}</div>`;
+    case 'recv': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已收款</div>`;
+    case 'return': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已退回</div>`;
+    case 'sticker': return `<span class="stk">[表情] ${esc(p.text)}</span>`;
+    default: return qt + esc(p.text);
+  }
+}
+
+/* ---------- 提示词 ---------- */
+function sub(s) {
+  return (s || '').replace(/\{\{char\}\}|<BOT>/gi, charName()).replace(/\{\{user\}\}|<USER>/gi, userName());
+}
+function worldHits() {
+  const scan = MSGS.slice(-4).map(m => m.text).join('\n');
+  const low = scan.toLowerCase();
+  return (CHAR?.book || []).filter(e => e.enabled && (e.constant ||
+    e.keys.some(k => e.cs ? scan.includes(k) : low.includes(k.toLowerCase()))));
+}
+function timeBlock(now) {
+  const c = charName(), u = userName();
+  const lines = [`${u}那边现在是：${fmtFull(now)}（${partOfDay(now.getHours())}）`];
+  const cc = charClock(now);
+  if (cc) lines.push(`${c}那边现在是：${cc.text}（${partOfDay(cc.hour)}，${cc.note}）`);
+  // 「上一条」= 上一批（中间没隔着 TA 的回复的连发算一批）
+  const idx = MSGS.map((m, i) => m.role === 'user' && (i === 0 || MSGS[i - 1].role !== 'user') ? i : -1).filter(i => i >= 0);
+  const last = MSGS[idx[idx.length - 1]], prev = MSGS[idx[idx.length - 2]];
+  if (!last) lines.push(`${u}还没有发过消息。`);
+  else if (!prev) lines.push(`这是${u}第一次发消息来。`);
+  else lines.push(`距离${u}的上一条消息过了 ${ago(last.ts - prev.ts)}。`);
+  if (last && now - last.ts > 6e4) lines.push(`${u}最新这条是 ${ago(now - last.ts)} 前发的。`);
+  return lines.join('\n');
+}
+function buildPrompt() {
+  const now = new Date();
+  const c = charName(), u = userName();
+  const hits = worldHits();
+  const sys = [];
+  sys.push(`你是「${c}」，正在用手机聊天软件和${u}聊天。`);
+  if (CHAR?.persona) sys.push('【' + c + '的设定】\n' + sub(CHAR.persona));
+  if (CHAR?.scenario) sys.push('【场景】\n' + sub(CHAR.scenario));
+  if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
+  if (CHAR?.example) sys.push('【对话示例】\n' + sub(CHAR.example));
+  sys.push('【时间】\n' + timeBlock(now));
+  sys.push(`【回复方式】
+像真人用手机发消息：每一行就是一个气泡，想连发几条就写几行，不要在行首写名字。口语、简短、自然，留意时间和间隔。
+需要时可以用这些格式（单独占一行）：
+[语音 秒数"] 说的话
+[图片] 画面描述
+[转账 金额] 备注
+[收款 金额] / [退回 金额]（处理${u}的转账）
+[撤回]
+[引用 对方原话] 你的回复
+不要替${u}说话。`);
+
+  const hist = MSGS.slice(-Math.max(4, +S.ctx || 40));
+  const imgIds = new Set(hist.filter(m => m.img).slice(-MAX_IMG_IN_PROMPT).map(m => m.id));
+  const messages = [{ role: 'system', content: sys.join('\n\n') }];
+  for (const m of hist) {
+    const role = m.role === 'user' ? 'user' : 'assistant';
+    const parts = [];
+    if (m.img && S.vision && role === 'user' && imgIds.has(m.id)) parts.push({ type: 'image_url', image_url: { url: m.img } });
+    const txt = m.img && !(S.vision && imgIds.has(m.id) && role === 'user') ? ('[图片]' + (m.text ? ' ' + m.text : '')) : m.text;
+    if (txt) parts.push({ type: 'text', text: txt });
+    let prev = messages[messages.length - 1];
+    if (prev.role !== role) { prev = { role, parts: [] }; messages.push(prev); }
+    prev.parts.push(...parts);
+  }
+  for (const m of messages) {
+    if (!m.parts) continue;
+    const hasImg = m.parts.some(p => p.type === 'image_url');
+    m.content = hasImg ? mergeText(m.parts) : m.parts.map(p => p.text).join('\n');
+    delete m.parts;
+  }
+  return { messages, hits: hits.length, at: now };
+}
+/* 有图时 content 是数组；相邻的文字合成一段 */
+function mergeText(parts) {
+  const out = [];
+  for (const p of parts) {
+    const last = out[out.length - 1];
+    if (p.type === 'text' && last?.type === 'text') last.text += '\n' + p.text;
+    else out.push({ ...p });
+  }
+  return out;
+}
+
+/* ---------- 调 AI ---------- */
+async function callApi(messages, onText) {
+  let url = (S.base || '').trim().replace(/\/+$/, '');
+  if (!url) throw new Error('还没填 API 地址');
+  if (!/\/chat\/completions$/.test(url)) url += '/chat/completions';
+  const stream = S.stream !== false;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.key },
+    body: JSON.stringify({ model: S.model, messages, temperature: +S.temp, stream }),
+  });
+  if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+  const ct = r.headers.get('content-type') || '';
+  if (!stream || !r.body || ct.includes('application/json')) {
+    const j = await r.json();
+    const t = j.choices?.[0]?.message?.content || '';
+    onText(t); return t;
+  }
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', out = '';
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const d = line.slice(5).trim();
+      if (d === '[DONE]') continue;
+      try {
+        const t = JSON.parse(d).choices?.[0]?.delta?.content;
+        if (t) { out += t; onText(out); }
+      } catch { /* 半行，忽略 */ }
+    }
+  }
+  return out;
+}
+/* 试玩：不联网，回声 + 时间，用几种格式，假装逐字打出来 */
+async function demoReply(p, onText) {
+  const mine = [];
+  for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'user'; i--) mine.unshift(MSGS[i]);
+  const imgs = mine.filter(m => m.img).length;
+  const last = mine.filter(m => m.text).pop();
+  const pay = mine.map(m => parseLine(m.text)).find(x => x.kind === 'transfer');
+  const now = p.at;
+  const lines = [`（试玩）收到你 ${mine.length} 条${last ? '：「' + last.text.slice(0, 30) + '」' : ''}`];
+  if (imgs) lines.push(`看到 ${imgs} 张图了（试玩不会真的看${S.vision ? '' : '；「模型能看图」也没开'}）`);
+  if (pay) lines.push(`[收款 ${pay.amount}]`);
+  lines.push(`[语音 4"] 现在是${partOfDay(now.getHours())} ${hm(now)}，世界书命中 ${p.hits} 条`);
+  const full = lines.join('\n');
+  await new Promise(r => setTimeout(r, 500));
+  for (let i = 1; i <= full.length; i += 3) {
+    onText(full.slice(0, i));
+    await new Promise(r => setTimeout(r, 20));
+  }
+  onText(full);
+  return full;
+}
+function splitReply(text) {
+  const nm = charName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pre = new RegExp(`^(?:${nm}|${esc('TA')})\\s*[:：]\\s*`);
+  return text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')
+    .map(s => s.trim().replace(pre, '')).filter(Boolean);
+}
+
+async function generate() {
+  if (busy || !CHAR) return;
+  busy = true; setBusy(); header();
+  const p = buildPrompt(); lastPrompt = p;
+  const draft = showDraft();
+  let text = '';
+  try {
+    text = await (isDemo() ? demoReply(p, draft.update) : callApi(p.messages, draft.update));
+  } catch (e) {
+    draft.remove(); busy = false; setBusy(); header();
+    toast('出错了：' + e.message, 4000);
+    return;
+  }
+  draft.remove();
+  const parts = splitReply(text);
+  const up = estTok(JSON.stringify(p.messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(x => x.text || '[img]'))));
+  const t0 = Date.now();
+  parts.forEach((t, i) => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + i }));
+  if (parts.length) MSGS[MSGS.length - 1].meta = { up, down: estTok(text) };
+  await saveMsgs();
+  busy = false; setBusy(); render();
+}
+
+/* 回车：排进待发；↑：待发 + 输入框一起发出去 */
+function stage() {
+  const el = $('#input'), t = el.value.trim();
+  if (!t) return false;
+  const q = quote && quote.replace(/[[\]]/g, '').replace(/\s+/g, ' ').slice(0, 40);
+  pending.push({ text: q ? `[引用 ${q}] ${t}` : t });
+  el.value = ''; setQuote(null); autoGrow(); renderPending();
+  return true;
+}
+async function fire(extra = []) {
+  if (busy) return;
+  if (!CHAR) { toast('先建一个角色'); return; }
+  stage();
+  const items = [...pending, ...extra.map(text => ({ text }))];
+  if (!items.length) return;
+  pending = [];
+  const t0 = Date.now();
+  items.forEach((it, i) => MSGS.push({ id: uid(), role: 'user', text: it.text || '', img: it.img, ts: t0 + i }));
+  await saveMsgs(); render();
+  generate();
+}
+async function regen() {
+  if (busy || !CHAR) return;
+  if (!MSGS.some(m => m.role === 'user')) { toast('还没有可以重说的回复'); return; }
+  while (MSGS.length && MSGS[MSGS.length - 1].role === 'ai') MSGS.pop();
+  await saveMsgs(); render();
+  generate();
+}
+
+/* ---------- 画面 ---------- */
+function setBusy() { $('#bSend').disabled = busy; $('#bRegen').disabled = busy; }
+function applyTheme() {
+  if (S.theme) document.documentElement.dataset.theme = S.theme; else delete document.documentElement.dataset.theme;
+  const dark = S.theme ? S.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  $('#mTheme').textContent = dark ? '浅色手机' : '深色手机';
+}
+function header() {
+  $('#hName').textContent = CHAR ? shownName() : '传音';
+  const av = $('#hAvatar');
+  if (CHAR?.avatar) av.src = CHAR.avatar; else av.removeAttribute('src');
+  $('#hAv0').textContent = CHAR ? shownName().slice(0, 1) : '传';
+  $('#demoTag').hidden = !isDemo();
+  let s = '';
+  if (busy) s = '对方正在输入…';
+  else if (CHAR) {
+    const bits = [];
+    const cc = charClock(new Date());
+    if (cc) bits.push('TA 那边 ' + cc.hm);
+    const meta = [...MSGS].reverse().find(m => m.meta)?.meta;
+    if (meta) bits.push(`≈ ${kTok(meta.up)} ↑ · ${kTok(meta.down)} ↓ tokens`);
+    s = bits.join(' · ');
+  }
+  $('#hSub').textContent = s;
+  const list = $('#list');
+  list.style.backgroundImage = PREFS.bg ? `url(${PREFS.bg})` : '';
+}
+function avatarEl(me) {
+  const src = me ? PREFS.meAva : CHAR?.avatar;
+  if (src) { const i = document.createElement('img'); i.className = 'av'; i.src = src; return i; }
+  const s = document.createElement('span'); s.className = 'av0'; s.textContent = me ? '我' : shownName().slice(0, 1); return s;
+}
+function msgRow(m, p, runEnd, opts = {}) {
+  const me = m.role === 'user';
+  if (p.kind === 'recall') {
+    const d = document.createElement('div'); d.className = 'sys';
+    d.textContent = me ? '你撤回了一条消息' : `${shownName()} 撤回了一条消息`;
+    return d;
+  }
+  const row = document.createElement('div');
+  row.className = 'msg' + (me ? ' me' : '') + (runEnd ? ' run-end' : '') + (opts.pending ? ' pending' : '');
+  if (m.id) row.dataset.id = m.id;
+  if (runEnd) row.append(avatarEl(me)); else { const g = document.createElement('span'); g.className = 'av-gap'; row.append(g); }
+  const col = document.createElement('div'); col.className = 'col';
+  const b = document.createElement('div'); b.className = 'bubble';
+  if (m.img) {
+    b.classList.add('has-photo');
+    const im = document.createElement('img'); im.className = 'photo'; im.src = m.img; im.alt = '图片';
+    im.onclick = e => { e.stopPropagation(); viewImage(m.img); };
+    b.append(im);
+    if (m.text) { const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = m.text; b.append(cap); }
+  } else {
+    if (['transfer', 'recv', 'return'].includes(p.kind)) b.classList.add('card');
+    if (p.kind !== 'transfer' && b.classList.contains('card')) b.classList.add('done');
+    b.innerHTML = bubbleInner(m, p);
+    if (p.kind === 'voice' || p.kind === 'pic') b.onclick = () => b.classList.toggle('open');
+  }
+  col.append(b);
+  if (opts.payBtns) {
+    const pb = document.createElement('div'); pb.className = 'paybtns';
+    pb.innerHTML = '<button>收款</button><button>退回</button>';
+    pb.children[0].onclick = () => fire([`[收款 ${p.amount}]`]);
+    pb.children[1].onclick = () => fire([`[退回 ${p.amount}]`]);
+    col.append(pb);
+  }
+  if (runEnd && m.ts) { const t = document.createElement('div'); t.className = 'time'; t.textContent = hm(new Date(m.ts)); col.append(t); }
+  row.append(col);
+  if (m.id && !opts.pending) longPress(b, () => bubbleActions(m, p));
+  return row;
+}
+function render() {
+  header();
+  const list = $('#list'); list.innerHTML = '';
+  if (!CHAR) {
+    list.innerHTML = '<div class="empty">还没有角色<br><button id="eNew">新建 / 导入角色</button></div>';
+    $('#eNew').onclick = () => openPanel('pChar');
+    return;
+  }
+  if (!MSGS.length) list.innerHTML = `<div class="empty">还没有消息，开始和 ${esc(shownName())} 聊天吧<br><i>No message, waiting…</i></div>`;
+  const parsed = MSGS.map(m => parseLine(m.text));
+  let lastDay = '', lastTs = 0;
+  const lastMe = MSGS.map((m, i) => m.role === 'user' && parsed[i].kind !== 'recall' ? i : -1).filter(i => i >= 0).pop() ?? -1;
+  MSGS.forEach((m, i) => {
+    const d = new Date(m.ts), day = d.toDateString();
+    if (day !== lastDay || m.ts - lastTs > 30 * 6e4) {
+      const s = document.createElement('div'); s.className = 'sep'; s.dataset.ts = m.ts;
+      s.textContent = dayLabel(d) + ' ' + hm(d);
+      list.append(s); lastDay = day;
+    }
+    lastTs = m.ts;
+    const n = MSGS[i + 1];
+    const runEnd = !n || n.role !== m.role || n.ts - m.ts > 30 * 6e4 || new Date(n.ts).toDateString() !== day;
+    const p = parsed[i];
+    const payBtns = p.kind === 'transfer' && m.role === 'ai' && !busy &&
+      !MSGS.slice(i + 1).some((x, j) => x.role === 'user' && ['recv', 'return'].includes(parsed[i + 1 + j].kind));
+    list.append(msgRow(m, p, runEnd, { payBtns }));
+    if (i === lastMe) {
+      const r = document.createElement('div'); r.className = 'read';
+      r.textContent = MSGS.slice(i + 1).some(x => x.role === 'ai') || busy ? '已读' : '已送达';
+      list.append(r);
+    }
+  });
+  const pend = document.createElement('div'); pend.id = 'pend'; list.append(pend);
+  renderPending();
+  list.scrollTop = list.scrollHeight;
+}
+function renderPending() {
+  const box = $('#pend'); if (!box) return;
+  box.innerHTML = '';
+  pending.forEach((it, i) => {
+    const row = msgRow({ role: 'user', text: it.text, img: it.img }, parseLine(it.text), i === pending.length - 1, { pending: true });
+    row.title = '还没发出去（点 ↑ 一起发）';
+    row.querySelector('.bubble').addEventListener('click', () => { if (confirm('从待发里拿掉这条？')) { pending.splice(i, 1); renderPending(); } });
+    box.append(row);
+  });
+  const list = $('#list'); list.scrollTop = list.scrollHeight;
+}
+/* AI 正在写：先是三个点，流式时一行一个气泡长出来 */
+function showDraft() {
+  const list = $('#list');
+  const box = document.createElement('div');
+  const dots = () => { box.innerHTML = ''; const r = msgRow({ role: 'ai', text: '' }, { kind: 'text', text: '' }, true); r.classList.add('typing');
+    r.querySelector('.bubble').innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box.append(r); };
+  dots(); list.append(box); list.scrollTop = list.scrollHeight;
+  return {
+    update: t => {
+      const lines = splitReply(t);
+      if (!lines.length) return dots();
+      box.innerHTML = '';
+      lines.forEach((l, i) => box.append(msgRow({ role: 'ai', text: l }, parseLine(l), i === lines.length - 1)));
+      list.scrollTop = list.scrollHeight;
+    },
+    remove: () => box.remove(),
+  };
+}
+function longPress(el, fn) {
+  let timer = null, x = 0, y = 0, fired = false;
+  const stop = () => { clearTimeout(timer); timer = null; el.classList.remove('press'); };
+  el.addEventListener('pointerdown', e => {
+    x = e.clientX; y = e.clientY; fired = false; el.classList.add('press');
+    timer = setTimeout(() => { stop(); fired = true; fn(); }, 500);
+  });
+  el.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 8) stop(); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, stop));
+  el.addEventListener('click', e => { if (fired) { e.stopPropagation(); e.preventDefault(); fired = false; } }, true);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+function plainOf(m, p) {
+  if (m.img) return '[图片]' + (m.text ? ' ' + m.text : '');
+  return p.kind === 'text' ? p.text : m.text;
+}
+function bubbleActions(m, p) {
+  if (busy) return;
+  openSheet([
+    ['引用', () => setQuote(plainOf(m, p))],
+    ['复制', () => navigator.clipboard?.writeText(plainOf(m, p)).then(() => toast('已复制'), () => toast('复制不了'))],
+    ['删除', async () => { MSGS = MSGS.filter(x => x.id !== m.id); await saveMsgs(); render(); }, 'danger'],
+  ]);
+}
+function setQuote(t) {
+  quote = t;
+  $('#quoteBar').hidden = !t;
+  $('#quoteText').textContent = t || '';
+  if (t) $('#input').focus();
+}
+function viewImage(src) { const v = $('#viewer'); v.querySelector('img').src = src; v.hidden = false; }
+function autoGrow() {
+  const el = $('#input'); el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 112) + 'px';
+}
+
+/* ---------- 底部弹出 ---------- */
+function openSheet(items, title, html) {
+  const sh = $('#sheet'); sh.innerHTML = '';
+  if (title) { const h = document.createElement('h4'); h.textContent = title; sh.append(h); }
+  if (html) { const d = document.createElement('div'); d.innerHTML = html; sh.append(d); }
+  for (const [label, fn, cls] of items) {
+    const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+    b.onclick = () => { closeSheets(); fn(); };
+    sh.append(b);
+  }
+  const c = document.createElement('button'); c.textContent = '取消'; c.onclick = closeSheets; sh.append(c);
+  sh.hidden = false; $('#shade').hidden = false;
+}
+function closeSheets() { $('#sheet').hidden = true; $('#menu').hidden = true; $('#shade').hidden = true; }
+function findByTime() {
+  const seps = [...document.querySelectorAll('#list .sep')];
+  if (!seps.length) { toast('还没有消息'); return; }
+  openSheet(seps.reverse().map(s => [s.textContent, () => {
+    s.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const row = s.nextElementSibling; row?.classList.add('hit'); setTimeout(() => row?.classList.remove('hit'), 2500);
+  }]), '按时间查找');
+}
+function tokenSheet() {
+  const ms = MSGS.filter(m => m.meta);
+  if (!ms.length) { openSheet([], 'Token 用量', '<p class="note">还没有回复。</p>'); return; }
+  const last = ms[ms.length - 1].meta;
+  const sum = ms.reduce((a, m) => ({ up: a.up + m.meta.up, down: a.down + m.meta.down }), { up: 0, down: 0 });
+  openSheet([], 'Token 用量（估算）',
+    `<div class="kv"><span>上一条回复</span><span>≈ ${kTok(last.up)} ↑ · ${kTok(last.down)} ↓</span></div>
+     <div class="kv"><span>一共 ${ms.length} 次回复</span><span>≈ ${kTok(sum.up)} ↑ · ${kTok(sum.down)} ↓</span></div>
+     <p class="note">↑ 发给模型的（设定 + 聊天记录），↓ 模型回的。按字数粗估，图片没算，准确数字以 API 后台为准。</p>`);
+}
+
+/* ---------- 面板 ---------- */
+function openPanel(id) {
+  closeSheets();
+  if (id === 'pSettings') fillSettings();
+  if (id === 'pChar') fillChar(CHAR || {});
+  if (id === 'pPrompt') fillPrompt();
+  $('#' + id).hidden = false;
+}
+const closePanels = () => document.querySelectorAll('.panel').forEach(p => p.hidden = true);
+
+function fillSettings() {
+  $('#sDemo').checked = isDemo();
+  $('#sBase').value = S.base; $('#sKey').value = S.key; $('#sModel').value = S.model;
+  $('#sVision').checked = !!S.vision;
+  $('#sTemp').value = S.temp; $('#sTempOut').textContent = S.temp;
+  $('#sCtx').value = S.ctx; $('#sStream').checked = S.stream !== false;
+}
+function saveSettingsForm() {
+  const hadKey = !!S.key, wasAuto = S.demo === null || S.demo === undefined;
+  S.base = $('#sBase').value.trim(); S.key = $('#sKey').value.trim(); S.model = $('#sModel').value.trim();
+  S.vision = $('#sVision').checked;
+  S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 40); S.stream = $('#sStream').checked;
+  const demo = $('#sDemo').checked;
+  // 第一次填上钥匙、又没手动动过开关 → 保持「自动」，于是试玩自动关掉
+  S.demo = (!hadKey && S.key && wasAuto && demo) ? null : demo;
+  saveSettings(); closePanels(); header();
+  toast(isDemo() ? '已保存（试玩模式）' : '已保存');
+}
+
+let draftAvatar = null, draftBook = null;
+function fillChar(c) {
+  draftAvatar = c.avatar || null; draftBook = c.book || [];
+  if (draftAvatar) $('#cAvPrev').src = draftAvatar; else $('#cAvPrev').removeAttribute('src');
+  $('#cName').value = c.name || ''; $('#cPersona').value = c.persona || ''; $('#cScenario').value = c.scenario || '';
+  $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
+  $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
+  $('#cBook').textContent = draftBook.length ? `📖 世界书 ${draftBook.length} 条（最近几条消息里出现关键词时才放进提示词）` : '';
+}
+async function saveCharForm() {
+  const name = $('#cName').value.trim();
+  if (!name) { toast('名字不能空'); return; }
+  const tz = $('#cTz').value.trim();
+  if (tz && !/^[+-]?\d+(\.\d+)?$/.test(tz)) {
+    try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { toast('时区认不出：' + tz); return; }
+  }
+  const isNew = !CHAR;
+  if (!isNew && name !== CHAR.name && MSGS.length &&
+      confirm(`换成了「${name}」。清空和「${CHAR.name}」的旧聊天，从开场白重新开始？\n（想留着就点取消；建议先备份）`)) MSGS = [];
+  CHAR = {
+    name, remark: !isNew && name === CHAR.name ? CHAR.remark || '' : '', avatar: draftAvatar,
+    persona: $('#cPersona').value, scenario: $('#cScenario').value,
+    first: $('#cFirst').value, example: $('#cExample').value, user: $('#cUser').value.trim(), tz, book: draftBook || [],
+  };
+  await saveChar();
+  if ((isNew || !MSGS.length) && CHAR.first.trim()) await addFirst();
+  closePanels(); render();
+}
+async function addFirst() {
+  const t0 = Date.now();
+  sub(CHAR.first).split(/\n+/).map(s => s.trim()).filter(Boolean)
+    .forEach((t, i) => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + i }));
+  await saveMsgs();
+}
+function fillPrompt() {
+  if (!CHAR) { $('#pInfo').textContent = '还没有角色。'; $('#pBody').innerHTML = ''; return; }
+  const p = buildPrompt();
+  $('#pInfo').textContent = `下一次发送会带上这些（共 ${p.messages.length} 段，世界书命中 ${p.hits} 条，看图${S.vision ? '开' : '关'}）。` +
+    (lastPrompt ? ` 上一次真正发出是 ${hm(lastPrompt.at)}。` : '');
+  const body = $('#pBody'); body.innerHTML = '';
+  for (const m of p.messages) {
+    const d = document.createElement('div'); d.className = 'pmsg';
+    const b = document.createElement('b'); b.textContent = m.role;
+    const pre = document.createElement('pre');
+    pre.textContent = typeof m.content === 'string' ? m.content
+      : m.content.map(x => x.type === 'text' ? x.text : `[image_url：JPEG ${Math.round(x.image_url.url.length * 0.75 / 1024)} KB]`).join('\n');
+    d.append(b, pre); body.append(d);
+  }
+}
+
+/* ---------- 图片 / 角色卡 ---------- */
+function shrinkImage(blob, max = 320, q = 0.86) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      const g = cv.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);   // 透明 PNG 转 JPEG 不变黑
+      g.drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url); res(cv.toDataURL('image/jpeg', q));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('图片读不了（HEIC 的话请在相册里选「最兼容」）')); };
+    img.src = url;
+  });
+}
+async function addPhotos(files) {
+  for (const f of files) {
+    const img = await shrinkImage(f, 1280, 0.82);
+    pending.push({ text: '', img });
+  }
+  renderPending();
+  toast(`已放进待发，点 ↑ 发出去`);
+}
+/* PNG 卡：在 tEXt / iTXt 块里找 chara（v2）或 ccv3，base64 → UTF-8 → JSON */
+function readPngCard(bytes) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (!sig.every((v, i) => bytes[i] === v)) throw new Error('不是 PNG');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const latin = new TextDecoder('latin1'), utf8 = new TextDecoder('utf-8');
+  const found = {};
+  let p = 8;
+  while (p + 8 <= bytes.length) {
+    const len = dv.getUint32(p);
+    const type = latin.decode(bytes.subarray(p + 4, p + 8));
+    const data = bytes.subarray(p + 8, p + 8 + len);
+    if (type === 'tEXt') {
+      const z = data.indexOf(0);
+      found[latin.decode(data.subarray(0, z)).toLowerCase()] = latin.decode(data.subarray(z + 1));
+    } else if (type === 'iTXt') {
+      const z = data.indexOf(0);
+      const kw = latin.decode(data.subarray(0, z)).toLowerCase();
+      if (data[z + 1] === 0) { // 未压缩
+        let q = data.indexOf(0, z + 3); q = data.indexOf(0, q + 1);
+        found[kw] = utf8.decode(data.subarray(q + 1));
+      }
+    } else if (type === 'IEND') break;
+    p += 12 + len;
+  }
+  const raw = found.chara || found.ccv3;
+  if (!raw) throw new Error('这张 PNG 里没有角色卡数据');
+  const bin = atob(raw.trim());
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return JSON.parse(utf8.decode(arr));
+}
+function normBook(b) {
+  if (!b || !b.entries) return [];
+  const es = Array.isArray(b.entries) ? b.entries : Object.values(b.entries);
+  return es.map(e => {
+    let keys = e.keys ?? e.key ?? [];
+    if (typeof keys === 'string') keys = keys.split(',');
+    return {
+      name: e.name || e.comment || '',
+      keys: keys.map(k => String(k).trim()).filter(Boolean),
+      content: e.content || '',
+      constant: !!e.constant,
+      enabled: e.enabled !== false && !e.disable,
+      cs: !!e.case_sensitive,
+    };
+  }).filter(e => e.content && (e.constant || e.keys.length));
+}
+async function importCard(file) {
+  let json, avatar = null;
+  if (/\.png$/i.test(file.name) || file.type === 'image/png') {
+    json = readPngCard(new Uint8Array(await file.arrayBuffer()));
+    avatar = await shrinkImage(file).catch(() => null);
+  } else {
+    json = JSON.parse(await file.text());
+  }
+  const d = json.data && typeof json.data === 'object' ? json.data : json;  // v2/v3 在 data 里，v1 在顶层
+  if (!d.name && !d.description && !d.first_mes) throw new Error('看不懂这个文件');
+  const persona = [d.description, d.personality ? '性格：' + d.personality : ''].filter(Boolean).join('\n\n');
+  fillChar({
+    name: d.name || '', avatar: avatar || (typeof d.avatar === 'string' && d.avatar.startsWith('data:image') ? d.avatar : CHAR?.avatar),
+    persona: [d.system_prompt, persona].filter(Boolean).join('\n\n'), scenario: d.scenario || '',
+    first: d.first_mes || '', example: d.mes_example || '',
+    user: $('#cUser').value || CHAR?.user || '', tz: $('#cTz').value || CHAR?.tz || '',
+    book: normBook(d.character_book),
+  });
+  toast('已读入，检查一下再点「保存」');
+}
+
+/* ---------- 备份 ---------- */
+function backupJson() {
+  const s = Object.assign({}, S); delete s.key;
+  return JSON.stringify({ app: 'chuanyin-phone', version: 2, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS });
+}
+async function exportAll() {
+  const d = new Date();
+  const name = `传音备份-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  const file = new File([backupJson()], name, { type: 'application/json' });
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (ios && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function importBackup(file, skipConfirm) {
+  const j = JSON.parse(await file.text());
+  if (j.app !== 'chuanyin-phone') throw new Error('不是传音的备份文件');
+  if (!skipConfirm && !confirm(`用这份备份覆盖当前全部数据？\n（${j.char?.name || '无角色'}，${(j.msgs || []).length} 条消息）`)) return false;
+  CHAR = j.char || null; MSGS = Array.isArray(j.msgs) ? j.msgs : [];
+  PREFS = Object.assign({ meAva: null, bg: null }, j.prefs || {});
+  if (j.settings) { const key = S.key; S = Object.assign({}, DEFAULTS, j.settings, { key }); saveSettings(); applyTheme(); }
+  await saveChar(); await saveMsgs(); await savePrefs();
+  closePanels(); render(); toast('已恢复');
+  return true;
+}
+
+/* ---------- 绑定 ---------- */
+function pick(input, fn) {
+  input.onchange = async () => {
+    const fs = [...input.files]; input.value = '';
+    if (!fs.length) return;
+    try { await fn(input.multiple ? fs : fs[0]); } catch (e) { toast('失败：' + e.message, 3500); }
+  };
+  return () => input.click();
+}
+function bind() {
+  $('#bSend').onclick = () => fire();
+  $('#bRegen').onclick = regen;
+  $('#input').addEventListener('input', autoGrow);
+  $('#input').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); stage(); }
+  });
+  $('#quoteX').onclick = () => setQuote(null);
+  $('#tVoice').onclick = () => {
+    const s = prompt('语音条几秒？', '8'); if (!s) return;
+    const el = $('#input'); el.value = `[语音 ${parseInt(s, 10) || 8}"] ` + el.value; el.focus();
+  };
+  $('#tPay').onclick = () => {
+    const a = prompt('转账金额', '52.0'); if (!a) return;
+    const el = $('#input'); el.value = `[转账 ${a}] ` + (el.value || '转账'); el.focus();
+  };
+  $('#tImg').onclick = pick($('#imgFile'), addPhotos);
+  $('#hName').onclick = async () => {
+    if (!CHAR) return;
+    const v = prompt('给 TA 写个备注（空着 = 用原名）', CHAR.remark || '');
+    if (v === null) return;
+    CHAR.remark = v.trim(); await saveChar(); render();
+  };
+  $('#bMenu').onclick = () => { $('#menu').hidden = false; $('#shade').hidden = false; };
+  $('#shade').onclick = closeSheets;
+  $('#menu [data-close]').onclick = closeSheets;
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openPanel(b.dataset.open));
+  const acts = {
+    meAva: pick($('#meAvFile'), async f => { PREFS.meAva = await shrinkImage(f); await savePrefs(); render(); }),
+    bg: () => {
+      if (PREFS.bg && confirm('去掉现在的聊天背景？（取消 = 换一张）')) { PREFS.bg = null; savePrefs(); header(); return; }
+      $('#bgFile').click();
+    },
+    theme: () => { const dark = $('#mTheme').textContent === '深色手机'; S.theme = dark ? 'dark' : 'light'; saveSettings(); applyTheme(); },
+    find: findByTime,
+    tokens: tokenSheet,
+  };
+  pick($('#bgFile'), async f => { PREFS.bg = await shrinkImage(f, 1200, 0.8); await savePrefs(); header(); });
+  document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { closeSheets(); acts[b.dataset.act](); });
+  $('#viewer').onclick = () => $('#viewer').hidden = true;
+  document.querySelectorAll('.panel .back').forEach(b => b.onclick = closePanels);
+  $('#sTemp').oninput = e => $('#sTempOut').textContent = e.target.value;
+  $('#sSave').onclick = saveSettingsForm;
+  $('#cSave').onclick = saveCharForm;
+  $('#cImport').onclick = pick($('#cFile'), importCard);
+  $('#cAvBtn').onclick = pick($('#cAvFile'), async f => { draftAvatar = await shrinkImage(f); $('#cAvPrev').src = draftAvatar; });
+  $('#cClear').onclick = async () => {
+    if (!confirm('清空和 TA 的全部聊天记录？（不能撤销，建议先备份）')) return;
+    MSGS = []; if (CHAR?.first?.trim()) await addFirst(); else await saveMsgs();
+    closePanels(); render();
+  };
+  $('#bExport').onclick = exportAll;
+  $('#bImport').onclick = pick($('#bFile'), importBackup);
+  setInterval(header, 60e3);
+}
+
+async function boot() {
+  bind(); applyTheme();
+  try {
+    CHAR = (await kvGet('char')) || null;
+    MSGS = (await kvGet('msgs')) || [];
+    PREFS = Object.assign({ meAva: null, bg: null }, (await kvGet('prefs')) || {});
+  } catch (e) { toast('本地数据库打不开：' + e.message, 5000); }
+  render();
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+boot();
