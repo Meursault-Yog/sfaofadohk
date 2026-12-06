@@ -174,3 +174,40 @@ input, textarea { font: inherit; color: inherit; }
 .tr span { flex: 1; }
 .say { font-size: 15px; line-height: 1; padding: 2px; flex: none; }
 .msg:not(.me) .bubble:has(.tr):not(.open)::after { content: ' ·译'; font-size: 10px; opacity: .45; }
+
+/* 第四轮：封面 + 卡片 + 细顶栏 / 重说的版本 */
+:root { --cover: linear-gradient(135deg, #e9def7, #d6e6f8 55%, #f7dfe8); }
+:root[data-theme="dark"] { --cover: linear-gradient(135deg, #2b2340, #1d2a3d 55%, #3a2230); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --cover: linear-gradient(135deg, #2b2340, #1d2a3d 55%, #3a2230); } }
+#app { position: relative; }
+#scroller { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; background-size: cover; background-position: center; }
+#list { flex: none; overflow: visible; }
+#top { display: block; position: relative; padding: 0; min-height: 0; background: none; border: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+#cover { height: calc(var(--sat) + 15dvh); background: var(--cover); background-size: cover; background-position: center; }
+#card { position: relative; margin: -46px 12px 8px; padding: 14px 14px 10px; border-radius: 20px; background: var(--sheet); box-shadow: 0 6px 24px rgba(0,0,0,.10); text-align: center; }
+.cardBtns { position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 2px; }
+.demoTag { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--pay); color: #fff; }
+.demoTag[hidden], #hSig[hidden], #hTags[hidden], #mini[hidden] { display: none; }
+.pair { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 4px; }
+.bigav .av, .bigav .av0 { width: 58px; height: 58px; font-size: 20px; border: 2px solid var(--sheet); box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+.pulse { width: 128px; height: 34px; flex: none; }
+.pulse .ecg { fill: none; stroke: #f08aa8; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pulse .heart { fill: #f06b93; transform-box: fill-box; transform-origin: center; animation: beat 1.4s ease-in-out infinite; }
+@keyframes beat { 0%, 100% { transform: scale(1); } 14% { transform: scale(1.18); } 28% { transform: scale(1); } 42% { transform: scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .pulse .heart { animation: none; } }
+#hName { display: block; margin: 6px auto 0; font-size: 16px; font-weight: 600; max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hSig { font-size: 12.5px; color: var(--sub); margin-top: 2px; }
+#hTags { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#hTags span { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--card); color: var(--accent); }
+#hSub { font-size: 11px; color: var(--sub); margin-top: 8px; padding-top: 7px; border-top: .5px solid var(--line); min-height: 1.3em; }
+#mini { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; align-items: center; gap: 8px;
+  padding: calc(var(--sat) + 6px) 8px 6px 12px; background: var(--bar); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); border-bottom: .5px solid var(--line); }
+#miniAv { display: flex; } #miniAv .av, #miniAv .av0 { width: 30px; height: 30px; }
+#mini .mn { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#mini .mn b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#mini .mn small { font-size: 10.5px; color: var(--sub); }
+.alts { display: flex; align-items: center; gap: 6px; margin: -4px 0 8px 40px; font-size: 12px; color: var(--sub); }
+.alts button { color: var(--accent); font-size: 18px; padding: 0 8px; }
+.cardBtns { left: 8px; justify-content: space-between; pointer-events: none; }
+.cardBtns > * { pointer-events: auto; }
+.cardBtns .demoTag[hidden] + #bMenu { margin-left: auto; }

@@ -12,7 +12,7 @@ const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的�
 let S = loadSettings();
 let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
 let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
-const PREFS0 = () => ({ meAva: null, bg: null, about: { name: '', persona: '', tz: '' }, memory: '' });
+const PREFS0 = () => ({ meAva: null, bg: null, cover: null, about: { name: '', persona: '', tz: '' }, memory: '' });
 let PREFS = PREFS0();   // 头像、背景、关于我、长期记忆
 function normPrefs(x) {
   const p = Object.assign(PREFS0(), x || {});
@@ -26,6 +26,7 @@ let pending = [];  // 待发：{ text, img? }
 let quote = null;
 let busy = false;
 let lastPrompt = null;
+let ALT = null;    // 重说留下的几版：{ anchor: 最后一条 user 的 id, versions: [[ai 消息…]], cur }
 
 /* ---------- 存储 ---------- */
 function loadSettings() {
@@ -125,9 +126,9 @@ function userClock(now) {
   const z = (PREFS.about?.tz || '').trim();
   if (z && tzOk(z)) {
     const p = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: z }).format(now);
-    return { text: fmtFull(now, z), hour: parseInt(p, 10), note: '，' + z };
+    return { text: fmtFull(now, z), hour: parseInt(p, 10), hm: p, note: '，' + z };
   }
-  return { text: fmtFull(now), hour: now.getHours(), note: '' };
+  return { text: fmtFull(now), hour: now.getHours(), hm: hm(now), note: '' };
 }
 /* 不在最近上下文里、也还没整理进记忆的旧聊天 */
 function oldUnsummarized() {
@@ -137,12 +138,29 @@ function oldUnsummarized() {
 const shownName = () => CHAR?.remark || charName();
 
 /* ---------- 一行消息的格式（和宇宙之音小手机一样） ---------- */
+const TR_RE = /\s*[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：]\s*([\s\S]*?)[〕】）)]\s*$/;
+const TR_HEAD = /^[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：]/;
+const KANA = /[぀-ヿ]/, HANGUL = /[가-힯]/, HAN = /[一-鿿]/;
+const isZh = s => HAN.test(s) && !KANA.test(s) && !HANGUL.test(s) && (s.match(/[A-Za-z]/g) || []).length < 4;
+const isForeignLine = s => KANA.test(s) || HANGUL.test(s) || (/[A-Za-z]{3,}/.test(s) && !HAN.test(s));
+const wantsTr = () => !!(CHAR?.lang && CHAR.translate && !/^zh/i.test(langCode()));
 function parseLine(raw) {
   let t = String(raw || ''), q = null, m;
-  if ((m = t.match(/^\[引用\s*([^\]]*)\]\s*([\s\S]*)$/))) { q = m[1]; t = m[2]; }
+  // [引用 …] 里面可能还套着 [语音 5"] 之类：按括号配对找结尾；配不上就整行原样显示
+  if (/^\[引用/.test(t)) {
+    let d = 0, end = -1;
+    for (let i = 0; i < t.length; i++) { if (t[i] === '[') d++; else if (t[i] === ']' && --d === 0) { end = i; break; } }
+    if (end < 0) return { kind: 'text', text: t, quote: null, tr: null };
+    q = t.slice(3, end).trim(); t = t.slice(end + 1).trim();
+  }
   let tr = null;
-  const mt = t.match(/\s*[〔【（(]译[:：]\s*([\s\S]*?)[〕】）)]\s*$/);
+  const mt = t.match(TR_RE);
   if (mt) { tr = mt[1].trim() || null; t = t.slice(0, mt.index); }
+  else if (wantsTr()) {   // 宽容：行尾（中文） 或 「外语 / 中文」
+    let m2 = t.match(/^([\s\S]*?\S)\s*[（(]([^（）()]+)[）)]\s*$/);
+    if (m2 && isForeignLine(m2[1]) && isZh(m2[2])) { tr = m2[2].trim(); t = m2[1]; }
+    else if ((m2 = t.match(/^([\s\S]*?\S)\s+[\/／]\s*([^\/／]+)$/)) && isForeignLine(m2[1]) && isZh(m2[2])) { tr = m2[2].trim(); t = m2[1]; }
+  }
   const r = { kind: 'text', text: t, quote: q, tr };
   if ((m = t.match(/^\[语音\s*(\d+)\s*["″”'秒]?\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'voice', sec: +m[1], text: m[2] });
   else if ((m = t.match(/^\[图片\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'pic', text: m[1] });
@@ -153,8 +171,12 @@ function parseLine(raw) {
   else if ((m = t.match(/^\[表情\s*([^\]]+)\]/))) Object.assign(r, { kind: 'sticker', text: m[1] });
   return r;
 }
+function quoteText(q) {
+  const p = parseLine(q);
+  return ({ voice: '🎙 ', pic: '🖼 ', sticker: '[表情] ' }[p.kind] || '') + (p.text || q);
+}
 function bubbleInner(m, p) {
-  const qt = p.quote ? `<div class="qt">${esc(p.quote)}</div>` : '';
+  const qt = p.quote ? `<div class="qt">${esc(quoteText(p.quote))}</div>` : '';
   const trv = p.tr ? `<div class="reveal tr"><span>${esc(p.tr)}</span>${canSpeak() ? '<button class="say" aria-label="读出来">🔊</button>' : ''}</div>` : '';
   switch (p.kind) {
     case 'voice': {
@@ -219,7 +241,7 @@ function buildPrompt() {
 [转账 金额] 备注
 [收款 金额] / [退回 金额]（处理${u}的转账）
 [撤回]
-[引用 对方原话] 你的回复
+[引用 对方原话] 你的回复（引用和回复写在同一行）
 不要替${u}说话。`);
 
   const lang = (CHAR?.lang || '').trim();
@@ -243,6 +265,11 @@ function buildPrompt() {
     const hasImg = m.parts.some(p => p.type === 'image_url');
     m.content = hasImg ? mergeText(m.parts) : m.parts.map(p => p.text).join('\n');
     delete m.parts;
+  }
+  if (lang) {
+    const lu = [...messages].reverse().find(m => m.role === 'user');
+    const tip = `（提醒：${c}用${lang}回复${CHAR.translate ? '，每一行末尾附〔译：中文翻译〕' : ''}）`;
+    if (lu) { if (typeof lu.content === 'string') lu.content = tip + '\n' + lu.content; else lu.content.unshift({ type: 'text', text: tip }); }
   }
   return { messages, hits: hits.length, hitNames: hits.map(e => e.name || e.keys[0] || '（无名）'), about: about.length, mem: mem.length, at: now };
 }
@@ -306,7 +333,12 @@ async function demoReply(p, onText) {
   const lines = [`（试玩）收到你 ${mine.length} 条${last ? '：「' + last.text.slice(0, 30) + '」' : ''}`];
   if (imgs) lines.push(`看到 ${imgs} 张图了（试玩不会真的看${S.vision ? '' : '；「模型能看图」也没开'}）`);
   if (pay) lines.push(`[收款 ${pay.amount}]`);
-  if (CHAR?.lang && CHAR.translate) lines.push('こんばんは、これは試遊モードだよ〔译：晚上好，这是试玩模式哦〕');
+  if (CHAR?.lang) {
+    const v = [['こんばんは、試遊モードだよ〔译：晚上好，是试玩模式哦〕'], ['今日もお疲れさま（今天也辛苦了）'], ['ちゃんと寝てね / 要好好睡觉哦'],
+      ['会いたいな', '好想见你'], ['[语音 3"] すぐ行く〔訳：马上就去〕'], ['これは翻訳なしの行だよ'], ['[引用 [语音 5"] 前の話] それ覚えてる〔译：那个我记得〕']];
+    const k = MSGS.length % v.length;
+    lines.push(...v[k], ...v[(k + 1) % v.length]);
+  }
   lines.push(`[语音 4"] 现在是${partOfDay(now.getHours())} ${hm(now)}，世界书命中 ${p.hits} 条`);
   const full = lines.join('\n');
   await new Promise(r => setTimeout(r, 500));
@@ -322,7 +354,12 @@ function splitReply(text) {
   const pre = new RegExp(`^(?:${nm}|${esc('TA')})\\s*[:：]\\s*`);
   const out = [];
   for (const l of text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map(s => s.trim().replace(pre, '')).filter(Boolean)) {
-    if (/^[〔【（(]译[:：]/.test(l) && out.length) out[out.length - 1] += l; else out.push(l);
+    const prev = out[out.length - 1];
+    const loneQuote = prev !== undefined && /^\[引用/.test(prev) && (p => p.quote && !p.text.trim() && !p.tr)(parseLine(prev));
+    if (loneQuote) out[out.length - 1] = prev + ' ' + l;   // [引用 原话] 单独一行 → 接上下一行的回复
+    else if (prev !== undefined && TR_HEAD.test(l)) out[out.length - 1] += l;
+    else if (prev !== undefined && wantsTr() && isZh(l) && !/^\[/.test(l) && isForeignLine(prev) && !parseLine(prev).tr) out[out.length - 1] += '〔译：' + l + '〕';
+    else out.push(l);
   }
   return out;
 }
@@ -366,17 +403,37 @@ async function fire(extra = []) {
   const items = [...pending, ...extra.map(text => ({ text }))];
   if (!items.length) return;
   pending = [];
+  ALT = null; saveAlt();   // 发了新消息：当前那版就定下来
   const t0 = Date.now();
   items.forEach((it, i) => MSGS.push({ id: uid(), role: 'user', text: it.text || '', img: it.img, ts: t0 + i }));
   await saveMsgs(); render();
   generate();
 }
+const lastUserId = () => { for (let i = MSGS.length - 1; i >= 0; i--) if (MSGS[i].role === 'user') return MSGS[i].id; return null; };
+const tailAi = () => { const out = []; for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'ai'; i--) out.unshift(MSGS[i]); return out; };
+const saveAlt = () => kvSet('alt', ALT);
+const dropTail = () => { while (MSGS.length && MSGS[MSGS.length - 1].role === 'ai') MSGS.pop(); };
 async function regen() {
   if (busy || !CHAR) return;
-  if (!MSGS.some(m => m.role === 'user')) { toast('还没有可以重说的回复'); return; }
-  while (MSGS.length && MSGS[MSGS.length - 1].role === 'ai') MSGS.pop();
-  await saveMsgs(); render();
-  generate();
+  const anchor = lastUserId();
+  if (!anchor) { toast('还没有可以重说的回复'); return; }
+  if (!confirm('重说最后一次回复？\n旧的会留着，可以用 ‹ › 切回来。')) return;
+  const tail = tailAi();
+  if (!ALT || ALT.anchor !== anchor) ALT = { anchor, versions: tail.length ? [tail] : [], cur: 0 };
+  else if (tail.length) ALT.versions[ALT.cur] = tail;
+  dropTail(); await saveMsgs(); render();
+  await generate();
+  const now = tailAi();
+  if (now.length) { ALT.versions.push(now); ALT.cur = ALT.versions.length - 1; }
+  else if (ALT.versions[ALT.cur]) { MSGS.push(...ALT.versions[ALT.cur]); await saveMsgs(); }   // 失败了：旧的放回来
+  await saveAlt(); render();
+}
+async function switchAlt(d) {
+  if (busy || !ALT || ALT.versions.length < 2) return;
+  const tail = tailAi(); if (tail.length) ALT.versions[ALT.cur] = tail;
+  ALT.cur = (ALT.cur + d + ALT.versions.length) % ALT.versions.length;
+  dropTail(); MSGS.push(...ALT.versions[ALT.cur]);
+  await saveMsgs(); await saveAlt(); render();
 }
 
 /* ---------- 画面 ---------- */
@@ -386,28 +443,51 @@ function applyTheme() {
   const dark = S.theme ? S.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
   $('#mTheme').textContent = dark ? '浅色手机' : '深色手机';
 }
+function offsetOf(tz, now) {   // 这个时区比 UTC 快多少分钟
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    .formatToParts(now).map(x => [x.type, x.value]));
+  return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - now.getTime()) / 9e5) * 15;
+}
+function tzDiff(now) {   // TA 比你快多少分钟
+  const dev = -now.getTimezoneOffset();
+  const ut = (PREFS.about?.tz || '').trim();
+  const uo = ut && tzOk(ut) ? offsetOf(ut, now) : dev;
+  const z = (CHAR?.tz || '').trim();
+  if (!z) return 0;
+  const co = /^[+-]?\d+(\.\d+)?$/.test(z) ? dev + parseFloat(z) * 60 : tzOk(z) ? offsetOf(z, now) : uo;
+  return co - uo;
+}
+const fmtHours = m => +(m / 60).toFixed(1) + ' 小时';
 function header() {
-  $('#hName').textContent = CHAR ? shownName() : '传音';
-  const av = $('#hAvatar');
-  if (CHAR?.avatar) av.src = CHAR.avatar; else av.removeAttribute('src');
-  $('#hAv0').textContent = CHAR ? shownName().slice(0, 1) : '传';
-  $('#demoTag').hidden = !isDemo();
+  const nm = CHAR ? shownName() : '传音';
+  $('#hName').textContent = nm; $('#miniName').textContent = nm;
+  $('#avMe').replaceChildren(avatarEl(true));
+  $('#avThem').replaceChildren(avatarEl(false));
+  $('#miniAv').replaceChildren(avatarEl(false));
+  $('#hSig').textContent = CHAR?.sig || ''; $('#hSig').hidden = !CHAR?.sig;
+  const tags = (CHAR?.tags || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean).slice(0, 3);
+  $('#hTags').innerHTML = tags.map(x => `<span>${esc(x)}</span>`).join(''); $('#hTags').hidden = !tags.length;
+  document.querySelectorAll('.demoTag').forEach(e => e.hidden = !isDemo());
   let s = '';
-  if (busy) s = '对方正在输入…';
+  if (busy) s = '正在输入…';
   else if (CHAR) {
-    const bits = [];
-    const cc = charClock(new Date());
-    if (cc) bits.push('TA 那边 ' + cc.hm);
-    const meta = [...MSGS].reverse().find(m => m.meta)?.meta;
-    if (meta) bits.push(`≈ ${kTok(meta.up)} ↑ · ${kTok(meta.down)} ↓ tokens`);
+    const now = new Date(), cc = charClock(now), d = tzDiff(now);
+    const bits = ['TA 当地 ' + (cc ? cc.hm : userClock(now).hm), d === 0 ? '没有时差' : `时差 ${d > 0 ? '快' : '慢'} ${fmtHours(Math.abs(d))}`];
+    if (CHAR.place) bits.push('📍 ' + CHAR.place);
     s = bits.join(' · ');
   }
   $('#hSub').textContent = s;
+  $('#miniSub').textContent = busy ? '正在输入…' : '';
+  $('#cover').style.backgroundImage = PREFS.cover ? `url(${PREFS.cover})` : '';
+  $('#scroller').style.backgroundImage = PREFS.bg ? `url(${PREFS.bg})` : '';
   const n = CHAR ? oldUnsummarized().length : 0;
   $('#memTip').hidden = n <= MEM_TIP_AT;
   $('#memTip').textContent = `有 ${n} 条旧聊天还没整理进记忆 ›`;
-  const list = $('#list');
-  list.style.backgroundImage = PREFS.bg ? `url(${PREFS.bg})` : '';
+}
+function scrollEnd() { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; }
+function onScroll() {   // 卡片滚出去了 → 出细顶栏
+  const sc = $('#scroller'), c = $('#card');
+  $('#mini').hidden = sc.scrollTop < c.offsetTop + c.offsetHeight - 40;
 }
 function avatarEl(me) {
   const src = me ? PREFS.meAva : CHAR?.avatar;
@@ -487,9 +567,16 @@ function render() {
       list.append(r);
     }
   });
+  const tl = tailAi();
+  if (ALT && ALT.anchor === lastUserId() && ALT.versions.length > 1 && tl.length) {
+    const a = document.createElement('div'); a.className = 'alts';
+    a.innerHTML = `<button aria-label="上一版">‹</button><span>${ALT.cur + 1}/${ALT.versions.length}</span><button aria-label="下一版">›</button>`;
+    a.children[0].onclick = () => switchAlt(-1); a.children[2].onclick = () => switchAlt(1);
+    list.append(a);
+  }
   const pend = document.createElement('div'); pend.id = 'pend'; list.append(pend);
   renderPending();
-  list.scrollTop = list.scrollHeight;
+  scrollEnd();
 }
 function renderPending() {
   const box = $('#pend'); if (!box) return;
@@ -500,7 +587,7 @@ function renderPending() {
     row.querySelector('.bubble').addEventListener('click', () => { if (confirm('从待发里拿掉这条？')) { pending.splice(i, 1); renderPending(); } });
     box.append(row);
   });
-  const list = $('#list'); list.scrollTop = list.scrollHeight;
+  const list = $('#list'); scrollEnd();
 }
 /* AI 正在写：先是三个点，流式时一行一个气泡长出来 */
 function showDraft() {
@@ -508,14 +595,14 @@ function showDraft() {
   const box = document.createElement('div');
   const dots = () => { box.innerHTML = ''; const r = msgRow({ role: 'ai', text: '' }, { kind: 'text', text: '' }, true); r.classList.add('typing');
     r.querySelector('.bubble').innerHTML = '<span class="dots"><span></span><span></span><span></span></span>'; box.append(r); };
-  dots(); list.append(box); list.scrollTop = list.scrollHeight;
+  dots(); list.append(box); scrollEnd();
   return {
     update: t => {
       const lines = splitReply(t);
       if (!lines.length) return dots();
       box.innerHTML = '';
       lines.forEach((l, i) => box.append(msgRow({ role: 'ai', text: l }, parseLine(l), i === lines.length - 1)));
-      list.scrollTop = list.scrollHeight;
+      scrollEnd();
     },
     remove: () => box.remove(),
   };
@@ -534,7 +621,7 @@ function longPress(el, fn) {
 }
 function plainOf(m, p) {
   if (m.img) return '[图片]' + (m.text ? ' ' + m.text : '');
-  return p.kind === 'text' ? p.text : m.text.replace(/\s*[〔【（(]译[:：]\s*([\s\S]*?)[〕】）)]\s*$/, '');
+  return p.kind === 'text' ? p.text : m.text.replace(TR_RE, '');
 }
 function bubbleActions(m, p) {
   if (busy) return;
@@ -652,6 +739,7 @@ function fillChar(c) {
   $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
   $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
   $('#cLang').value = c.lang || ''; $('#cTrans').checked = !!c.translate;
+  $('#cPlace').value = c.place || ''; $('#cSig').value = c.sig || ''; $('#cTags').value = c.tags || '';
   $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
   updateBookBtn();
 }
@@ -797,6 +885,7 @@ async function saveCharForm() {
     persona: $('#cPersona').value, scenario: $('#cScenario').value,
     first: $('#cFirst').value, example: $('#cExample').value, user: $('#cUser').value.trim(), tz, book: draftBook || [],
     lang: $('#cLang').value.trim(), translate: $('#cTrans').checked,
+    place: $('#cPlace').value.trim(), sig: $('#cSig').value.trim(), tags: $('#cTags').value.trim(),
   };
   await saveChar();
   if ((isNew || !MSGS.length) && CHAR.first.trim()) await addFirst();
@@ -924,7 +1013,7 @@ async function importCard(file) {
 /* ---------- 备份 ---------- */
 function backupJson() {
   const s = Object.assign({}, S); delete s.key;
-  return JSON.stringify({ app: 'chuanyin-phone', version: 3, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS });
+  return JSON.stringify({ app: 'chuanyin-phone', version: 3, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS, alt: ALT });
 }
 async function exportAll() {
   const d = new Date();
@@ -943,7 +1032,7 @@ async function importBackup(file, skipConfirm) {
   if (j.app !== 'chuanyin-phone') throw new Error('不是传音的备份文件');
   if (!skipConfirm && !confirm(`用这份备份覆盖当前全部数据？\n（${j.char?.name || '无角色'}，${(j.msgs || []).length} 条消息）`)) return false;
   CHAR = j.char || null; MSGS = Array.isArray(j.msgs) ? j.msgs : [];
-  PREFS = normPrefs(j.prefs);
+  PREFS = normPrefs(j.prefs); ALT = j.alt || null; await saveAlt();
   if (j.settings) { const key = S.key; S = Object.assign({}, DEFAULTS, j.settings, { key }); saveSettings(); applyTheme(); }
   await saveChar(); await saveMsgs(); await savePrefs();
   closePanels(); render(); toast('已恢复');
@@ -982,7 +1071,8 @@ function bind() {
     if (v === null) return;
     CHAR.remark = v.trim(); await saveChar(); render();
   };
-  $('#bMenu').onclick = () => { $('#menu').hidden = false; $('#shade').hidden = false; };
+  $('#bMenu').onclick = $('#bMenu2').onclick = () => { $('#menu').hidden = false; $('#shade').hidden = false; };
+  $('#scroller').addEventListener('scroll', onScroll, { passive: true });
   $('#shade').onclick = closeSheets;
   $('#menu [data-close]').onclick = closeSheets;
   document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openPanel(b.dataset.open));
@@ -993,9 +1083,14 @@ function bind() {
       $('#bgFile').click();
     },
     theme: () => { const dark = $('#mTheme').textContent === '深色手机'; S.theme = dark ? 'dark' : 'light'; saveSettings(); applyTheme(); },
+    cover: () => {
+      if (PREFS.cover && confirm('换回默认封面？（取消 = 换一张）')) { PREFS.cover = null; savePrefs(); header(); return; }
+      $('#coverFile').click();
+    },
     find: findByTime,
     tokens: tokenSheet,
   };
+  pick($('#coverFile'), async f => { PREFS.cover = await shrinkImage(f, 1200, 0.82); await savePrefs(); header(); });
   pick($('#bgFile'), async f => { PREFS.bg = await shrinkImage(f, 1200, 0.8); await savePrefs(); header(); });
   document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { closeSheets(); acts[b.dataset.act](); });
   $('#viewer').onclick = () => $('#viewer').hidden = true;
@@ -1007,7 +1102,7 @@ function bind() {
   $('#cAvBtn').onclick = pick($('#cAvFile'), async f => { draftAvatar = await shrinkImage(f); $('#cAvPrev').src = draftAvatar; });
   $('#cClear').onclick = async () => {
     if (!confirm('清空和 TA 的全部聊天记录？（不能撤销，建议先备份）')) return;
-    MSGS = []; if (CHAR?.first?.trim()) await addFirst(); else await saveMsgs();
+    MSGS = []; ALT = null; saveAlt(); if (CHAR?.first?.trim()) await addFirst(); else await saveMsgs();
     closePanels(); render();
   };
   $('#cBook').onclick = () => { renderBook(); $('#pBook').hidden = false; };
@@ -1034,6 +1129,7 @@ async function boot() {
     CHAR = (await kvGet('char')) || null;
     MSGS = (await kvGet('msgs')) || [];
     PREFS = normPrefs(await kvGet('prefs'));
+    ALT = (await kvGet('alt')) || null;
   } catch (e) { toast('本地数据库打不开：' + e.message, 5000); }
   render();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
