@@ -6,18 +6,20 @@
 
 const $ = s => document.querySelector(s);
 const SKEY = 'chuanyin.settings';
-const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '', voice: '' };
+const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '', voice: '', gap: true,
+  away: false, awayHours: 3, awayMax: '', awayRule: '当{{user}}离开多久没回时，{{char}}会主动追发消息，内容根据性格来', awayAnchor: null };
 const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的只写「[图片]」
 
 let S = loadSettings();
 let CHAR = null;   // { name, remark, avatar, persona, scenario, first, example, user, tz, book }
 let MSGS = [];     // { id, role: 'user' | 'ai', text, ts, img?, meta? }
-const PREFS0 = () => ({ meAva: null, bg: null, cover: null, coverPos: null, about: { name: '', persona: '', tz: '' }, memory: '' });
+const PREFS0 = () => ({ meAva: null, bg: null, cover: null, coverPos: null, album: [], about: { name: '', persona: '', tz: '' }, memory: '' });
 let PREFS = PREFS0();   // 头像、背景、关于我、长期记忆
 function normPrefs(x) {
   const p = Object.assign(PREFS0(), x || {});
   p.about = Object.assign(PREFS0().about, (x && x.about) || {});
   if (typeof p.memory !== 'string') p.memory = '';
+  if (!Array.isArray(p.album)) p.album = [];
   return p;
 }
 const MEM_TIP_AT = 60;      // 没整理的旧聊天超过这么多条，顶上出提示
@@ -26,6 +28,7 @@ let pending = [];  // 待发：{ text, img? }
 let quote = null;
 let busy = false;
 let lastPrompt = null;
+let awayMode = false;   // 正在补「你不在时 TA 发的消息」
 let ALT = null;    // 重说留下的几版：{ anchor: 最后一条 user 的 id, versions: [[ai 消息…]], cur }
 
 /* ---------- 存储 ---------- */
@@ -119,6 +122,7 @@ function charClock(now) {
 }
 const charName = () => CHAR?.name || '角色';
 const userName = () => CHAR?.user || PREFS.about?.name || '我';
+const albumFind = name => (PREFS.album || []).find(a => a.name === name);
 const memLines = () => (PREFS.memory || '').split('\n').map(s => s.trim()).filter(Boolean);
 function tzOk(z) { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; } }
 /* 你那边的时间：关于我里填了时区就按它，否则按手机 */
@@ -163,16 +167,27 @@ function parseLine(raw) {
   }
   const r = { kind: 'text', text: t, quote: q, tr };
   if ((m = t.match(/^\[语音\s*(\d+)\s*["″”'秒]?\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'voice', sec: +m[1], text: m[2] });
+  else if ((m = t.match(/^\[照片\s*([^\]]+)\]\s*([\s\S]*)$/))) {
+    const name = m[1].trim();
+    if (albumFind(name)) Object.assign(r, { kind: 'photo', name, text: m[2] });
+    else Object.assign(r, { kind: 'pic', text: name + (m[2] ? '：' + m[2] : '') });   // 相册里没有 → 退回描述卡片
+  }
   else if ((m = t.match(/^\[图片\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'pic', text: m[1] });
   else if ((m = t.match(/^\[转账\s*([\d.]+)\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'transfer', amount: m[1], text: m[2] });
   else if ((m = t.match(/^\[收款\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'recv', amount: m[1] });
   else if ((m = t.match(/^\[退回\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'return', amount: m[1] });
   else if (/^\[撤回\]/.test(t)) r.kind = 'recall';
+  else if ((m = t.match(/^\[音乐\s*([^\]]+)\]\s*([\s\S]*)$/))) {
+    const [song, ...rest] = m[1].split(/\s+[-－—–]\s+/);
+    Object.assign(r, { kind: 'music', song: song.trim(), artist: rest.join(' - ').trim(), text: m[2] });
+  }
   else if ((m = t.match(/^\[表情\s*([^\]]+)\]/))) Object.assign(r, { kind: 'sticker', text: m[1] });
   return r;
 }
 function quoteText(q) {
   const p = parseLine(q);
+  if (p.kind === 'music') return '🎵 ' + p.song;
+  if (p.kind === 'photo') return '📷 ' + p.name;
   return ({ voice: '🎙 ', pic: '🖼 ', sticker: '[表情] ' }[p.kind] || '') + (p.text || q);
 }
 function bubbleInner(m, p) {
@@ -189,6 +204,8 @@ function bubbleInner(m, p) {
     case 'recv': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已收款</div>`;
     case 'return': return `<div class="amt">¥${esc(p.amount)}</div><div class="memo">已退回</div>`;
     case 'sticker': return `<span class="stk">[表情] ${esc(p.text)}</span>`;
+    case 'music': return qt + `<div class="music"><span class="disc"></span><div class="mi"><b>${esc(p.song)}</b><small>${esc(p.artist || '分享了一首歌')}</small></div><span class="mgo">›</span></div>` +
+      (p.text ? `<div class="mtxt">${esc(p.text)}</div>` : '') + trv;
     default: return qt + esc(p.text) + trv;
   }
 }
@@ -212,11 +229,16 @@ function timeBlock(now) {
   // 「上一条」= 上一批（中间没隔着 TA 的回复的连发算一批）
   const idx = MSGS.map((m, i) => m.role === 'user' && (i === 0 || MSGS[i - 1].role !== 'user') ? i : -1).filter(i => i >= 0);
   const last = MSGS[idx[idx.length - 1]], prev = MSGS[idx[idx.length - 2]];
+  if (S.gap === false) return lines.join('\n');   // 「告诉 TA 隔了多久」关着
   if (!last) lines.push(`${u}还没有发过消息。`);
   else if (!prev) lines.push(`这是${u}第一次发消息来。`);
   else lines.push(`距离${u}的上一条消息过了 ${ago(last.ts - prev.ts)}。`);
   if (last && now - last.ts > 6e4) lines.push(`${u}最新这条是 ${ago(now - last.ts)} 前发的。`);
   return lines.join('\n');
+}
+function defaultTip(c) {
+  if (!c.lang) return '';
+  return c.translate ? `（提醒：照【语言】那节来；${c.lang}的行末尾附〔译：…〕，中文的行不用）` : '（提醒：照【语言】那节来）';
 }
 function buildPrompt() {
   const now = new Date();
@@ -241,9 +263,13 @@ function buildPrompt() {
 [转账 金额] 备注
 [收款 金额] / [退回 金额]（处理${u}的转账）
 [撤回]
+[音乐 歌名 - 歌手] 想说的话（想分享歌时才用，看人设，别每次都发）
 [引用 对方原话] 你的回复（引用和回复写在同一行）
 不要替${u}说话。`);
 
+  const album = PREFS.album || [];
+  if (album.length) sys.push(`【${c}的相册】\n发自己的照片时用：[照片 名字] 想说的话。只能用下面这些名字；相册里没有的东西，照旧用 [图片] 描述。\n` +
+    album.map(a => '- ' + a.name + (a.desc ? '：' + sub(a.desc) : '')).join('\n'));
   const lang = (CHAR?.lang || '').trim();
   if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
     (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
@@ -266,9 +292,9 @@ function buildPrompt() {
     m.content = hasImg ? mergeText(m.parts) : m.parts.map(p => p.text).join('\n');
     delete m.parts;
   }
-  if (lang) {
+  const tip = sub(CHAR?.tip ?? defaultTip(CHAR || {})).trim();   // 每轮小提醒：角色页可改，清空 = 不加
+  if (tip) {
     const lu = [...messages].reverse().find(m => m.role === 'user');
-    const tip = `（提醒：${c}用${lang}回复${CHAR.translate ? '，每一行末尾附〔译：中文翻译〕' : ''}）`;
     if (lu) { if (typeof lu.content === 'string') lu.content = tip + '\n' + lu.content; else lu.content.unshift({ type: 'text', text: tip }); }
   }
   return { messages, hits: hits.length, hitNames: hits.map(e => e.name || e.keys[0] || '（无名）'), about: about.length, mem: mem.length, at: now };
@@ -399,6 +425,7 @@ function stage() {
 async function fire(extra = []) {
   if (busy) return;
   if (!CHAR) { toast('先建一个角色'); return; }
+  togglePanel(false);
   stage();
   const items = [...pending, ...extra.map(text => ({ text }))];
   if (!items.length) return;
@@ -469,7 +496,7 @@ function header() {
   $('#hTags').innerHTML = tags.map(x => `<span>${esc(x)}</span>`).join(''); $('#hTags').hidden = !tags.length;
   document.querySelectorAll('.demoTag').forEach(e => e.hidden = !isDemo());
   let s = '';
-  if (busy) s = '正在输入…';
+  if (busy) s = awayMode ? 'TA 在你不在时发来了消息…' : '正在输入…';
   else if (CHAR) {
     const now = new Date(), cc = charClock(now), d = tzDiff(now);
     const bits = ['TA 当地 ' + (cc ? cc.hm : userClock(now).hm), d === 0 ? '没有时差' : `时差 ${d > 0 ? '快' : '慢'} ${fmtHours(Math.abs(d))}`];
@@ -505,18 +532,22 @@ function msgRow(m, p, runEnd, opts = {}) {
   if (runEnd) row.append(avatarEl(me)); else { const g = document.createElement('span'); g.className = 'av-gap'; row.append(g); }
   const col = document.createElement('div'); col.className = 'col';
   const b = document.createElement('div'); b.className = 'bubble';
-  if (m.img) {
+  const src = m.img || (p.kind === 'photo' ? albumFind(p.name)?.img : null);
+  if (src) {
     b.classList.add('has-photo');
-    const im = document.createElement('img'); im.className = 'photo'; im.src = m.img; im.alt = '图片';
-    im.onclick = e => { e.stopPropagation(); viewImage(m.img); };
+    const im = document.createElement('img'); im.className = 'photo'; im.src = src; im.alt = p.name || '图片';
+    im.onclick = e => { e.stopPropagation(); viewImage(src); };
     b.append(im);
-    if (m.text) { const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = m.text; b.append(cap); }
+    const capText = m.img ? m.text : p.text;
+    if (capText) { const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = capText; b.append(cap); }
   } else {
     if (['transfer', 'recv', 'return'].includes(p.kind)) b.classList.add('card');
     if (p.kind !== 'transfer' && b.classList.contains('card')) b.classList.add('done');
     b.innerHTML = bubbleInner(m, p);
-    if (p.kind === 'voice' || p.kind === 'pic' || p.tr) b.onclick = e => {
+    if (p.kind === 'music') b.classList.add('musicb');
+    if (p.kind === 'voice' || p.kind === 'pic' || p.kind === 'music' || p.tr) b.onclick = e => {
       if (e.target.closest('.say')) { e.stopPropagation(); speak(p.text); return; }
+      if (e.target.closest('.music')) { musicSheet(p); return; }
       b.classList.toggle('open');
     };
   }
@@ -636,6 +667,11 @@ function setQuote(t) {
   if (t) $('#input').focus();
 }
 function viewImage(src) { const v = $('#viewer'); v.querySelector('img').src = src; v.hidden = false; }
+function togglePanel(open) {
+  const p = $('#toolPanel'), b = $('#tPlus');
+  open = open ?? p.hidden;
+  p.hidden = !open; b.classList.toggle('on', open); b.setAttribute('aria-expanded', open);
+}
 function autoGrow() {
   const el = $('#input'); el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 112) + 'px';
 }
@@ -713,6 +749,99 @@ function bindCrop() {
   $('#crSave').onclick = async () => { PREFS.coverPos = crop; await savePrefs(); header(); $('#pCrop').hidden = true; };
 }
 
+/* ---------- 分享音乐：只打开各平台的搜索页，不联网取封面 ---------- */
+function musicSheet(p) {
+  const q = encodeURIComponent(`${p.song} ${p.artist}`.trim());
+  const go = u => window.open(u, '_blank', 'noopener');
+  openSheet([
+    ['Apple Music', () => go('https://music.apple.com/search?term=' + q)],
+    ['网易云音乐', () => go('https://music.163.com/#/search/m/?s=' + q)],
+    ['Spotify', () => go('https://open.spotify.com/search/' + q)],
+  ], `🎵 ${p.song}${p.artist ? ' - ' + p.artist : ''}`);
+}
+
+/* ---------- TA 的相册 ---------- */
+function renderAlbum() {
+  const g = $('#alGrid'); g.innerHTML = '';
+  const al = PREFS.album;
+  if (!al.length) { g.innerHTML = '<p class="note">还没有照片。点右上「＋ 上传」。</p>'; return; }
+  al.forEach((a, i) => {
+    const f = document.createElement('button'); f.className = 'alItem';
+    f.innerHTML = `<img alt=""><b>${esc(a.name)}</b><small>${esc(a.desc || '')}</small>`;
+    f.querySelector('img').src = a.img;
+    f.onclick = () => openSheet([
+      ['看大图', () => viewImage(a.img)],
+      ['改名字 / 描述', async () => {
+        const n = prompt('名字', a.name); if (n === null) return;
+        const d = prompt('一句描述（可空）', a.desc || ''); if (d === null) return;
+        a.name = uniqName(n.replace(/[[\]]/g, '').trim() || a.name, a); a.desc = d.trim(); await savePrefs(); renderAlbum();
+      }],
+      ['删除', async () => { if (!confirm(`删除「${a.name}」？`)) return; al.splice(i, 1); await savePrefs(); renderAlbum(); }, 'danger'],
+    ], a.name);
+    g.append(f);
+  });
+}
+function uniqName(n, self) {
+  let x = n, k = 2;
+  while (PREFS.album.some(a => a !== self && a.name === x)) x = n + k++;
+  return x;
+}
+async function addAlbum(files) {
+  for (const f of files) {
+    const img = await shrinkImage(f, 1280, 0.82);
+    const n = prompt('给这张照片起个名字（TA 用名字来发它）', '照片' + (PREFS.album.length + 1));
+    if (n === null) continue;
+    const desc = prompt('一句描述（可空，帮 TA 知道照片里是什么）', '') || '';
+    PREFS.album.push({ id: uid(), name: uniqName(n.replace(/[[\]]/g, '').trim() || '照片', null), desc: desc.trim(), img });
+  }
+  await savePrefs(); renderAlbum();
+}
+
+/* ---------- 回来时 TA 先说话 ---------- */
+function parseAway(text, gapMs, max) {
+  const items = [];
+  for (const raw of text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')) {
+    const l = raw.trim(); if (!l) continue;
+    const m = l.match(/^@-\s*(?:(\d+(?:\.\d+)?)\s*d)?\s*(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?\s*(.*)$/i);
+    if (m && (m[1] || m[2] || m[3])) items.push({ ago: ((+m[1] || 0) * 24 * 60 + (+m[2] || 0) * 60 + (+m[3] || 0)) * 6e4, text: m[4] });
+    else if (items.length) items[items.length - 1].text += '\n' + l;
+    else items.push({ ago: null, text: l });
+  }
+  const list = items.filter(x => x.text.trim()).slice(0, max);
+  list.forEach((x, i) => { if (x.ago === null) x.ago = gapMs * (1 - (i + 1) / (list.length + 1)); });
+  return list;
+}
+async function checkAway() {
+  if (!S.away || busy || !CHAR || !MSGS.length) return;
+  const now = Date.now(), last = MSGS[MSGS.length - 1], gap = now - last.ts;
+  if (gap < Math.max(0.1, +S.awayHours || 3) * 36e5) return;
+  const anchor = lastUserId() || 'none';
+  if (S.awayAnchor === anchor) return;   // 这段空档补过了（你发新消息后才会再补）
+  S.awayAnchor = anchor; saveSettings();
+  const n = parseInt(S.awayMax, 10), max = n > 0 ? Math.min(8, n) : 8;
+  const c = charName(), u = userName();
+  busy = true; awayMode = true; setBusy(); header();
+  try {
+    const p = buildPrompt();
+    p.messages[0].content += `\n\n【你不在的时候】\n现在是 ${fmtFull(new Date(now))}。${u}已经 ${ago(gap)} 没有消息了。\n规则：${sub(S.awayRule || DEFAULTS.awayRule)}\n` +
+      `请写出${c}在这段时间里陆续发给${u}的消息${n > 0 ? `，共 ${max} 条` : `（几条由你按性格决定，最多 ${max} 条，也可以只发 1 条）`}。` +
+      `每条单独一行，行首写 @-多久以前，例如 @-2h30m、@-40m，时间在 0 到 ${ago(gap)} 之间，从早到晚排列；其余格式照【回复方式】。只输出这些消息。`;
+    let text;
+    if (isDemo()) {
+      await new Promise(r => setTimeout(r, 700));
+      const h = Math.max(1, Math.floor(gap / 36e5 / 2));
+      text = `@-${h}h （试玩）在忙吗？\n@-40m [语音 3"] まだ起きてる？〔译：还醒着吗？〕\n@-5m 回来了记得说一声`;
+    } else text = await callApi(p.messages, () => {}, false);
+    const list = parseAway(text, gap, max);
+    const out = [];
+    list.forEach(x => splitReply(x.text).forEach((t, j) => out.push({ id: uid(), role: 'ai', text: t,
+      ts: Math.round(Math.max(last.ts + 6e4, Math.min(now - 6e4, now - x.ago))) + j * 1000 })));
+    out.sort((a, b) => a.ts - b.ts);
+    if (out.length) { MSGS.push(...out); await saveMsgs(); }
+  } catch { /* 失败就算了，不打扰 */ }
+  finally { busy = false; awayMode = false; setBusy(); render(); }
+}
+
 /* ---------- 底部弹出 ---------- */
 function openSheet(items, title, html) {
   const sh = $('#sheet'); sh.innerHTML = '';
@@ -754,6 +883,7 @@ function openPanel(id) {
   if (id === 'pPrompt') fillPrompt();
   if (id === 'pAbout') fillAbout();
   if (id === 'pMem') fillMem();
+  if (id === 'pAlbum') renderAlbum();
   $('#' + id).hidden = false;
 }
 const closePanels = () => document.querySelectorAll('.panel').forEach(p => p.hidden = true);
@@ -763,13 +893,16 @@ function fillSettings() {
   $('#sBase').value = S.base; $('#sKey').value = S.key; $('#sModel').value = S.model;
   $('#sVision').checked = !!S.vision;
   $('#sTemp').value = S.temp; $('#sTempOut').textContent = S.temp;
-  $('#sCtx').value = S.ctx; $('#sStream').checked = S.stream !== false;
+  $('#sCtx').value = S.ctx; $('#sStream').checked = S.stream !== false; $('#sGap').checked = S.gap !== false;
+  $('#sAway').checked = !!S.away; $('#sAwayH').value = S.awayHours; $('#sAwayN').value = S.awayMax; $('#sAwayRule').value = S.awayRule;
   fillVoices();
 }
 function saveSettingsForm() {
   const hadKey = !!S.key, wasAuto = S.demo === null || S.demo === undefined;
   S.base = $('#sBase').value.trim(); S.key = $('#sKey').value.trim(); S.model = $('#sModel').value.trim();
-  S.vision = $('#sVision').checked;
+  S.vision = $('#sVision').checked; S.gap = $('#sGap').checked;
+  S.away = $('#sAway').checked; S.awayHours = Math.max(0.5, +$('#sAwayH').value || 3);
+  S.awayMax = $('#sAwayN').value.trim(); S.awayRule = $('#sAwayRule').value.trim() || DEFAULTS.awayRule;
   if (!$('#sVoice').disabled) S.voice = $('#sVoice').value;
   S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 40); S.stream = $('#sStream').checked;
   const demo = $('#sDemo').checked;
@@ -787,6 +920,7 @@ function fillChar(c) {
   $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
   $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
   $('#cLang').value = c.lang || ''; $('#cTrans').checked = !!c.translate;
+  $('#cTip').value = c.tip ?? defaultTip(c);
   $('#cPlace').value = c.place || ''; $('#cSig').value = c.sig || ''; $('#cTags').value = c.tags || '';
   $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
   updateBookBtn();
@@ -934,6 +1068,7 @@ async function saveCharForm() {
     first: $('#cFirst').value, example: $('#cExample').value, user: $('#cUser').value.trim(), tz, book: draftBook || [],
     lang: $('#cLang').value.trim(), translate: $('#cTrans').checked,
     place: $('#cPlace').value.trim(), sig: $('#cSig').value.trim(), tags: $('#cTags').value.trim(),
+    tip: (t => t === defaultTip({ lang: $('#cLang').value.trim(), translate: $('#cTrans').checked }) ? undefined : t)($('#cTip').value.trim()),
   };
   await saveChar();
   if ((isNew || !MSGS.length) && CHAR.first.trim()) await addFirst();
@@ -1112,7 +1247,17 @@ function bind() {
     const a = prompt('转账金额', '52.0'); if (!a) return;
     const el = $('#input'); el.value = `[转账 ${a}] ` + (el.value || '转账'); el.focus();
   };
+  $('#tPlus').onclick = () => togglePanel();
+  document.querySelectorAll('#toolPanel .tgrid button').forEach(b => b.addEventListener('click', () => togglePanel(false)));
   $('#tImg').onclick = pick($('#imgFile'), addPhotos);
+  $('#alAdd').onclick = pick($('#alFile'), addAlbum);
+  $('#tMusic').onclick = () => {
+    const clean = x => (x || '').replace(/[[\]]/g, '').trim();
+    const song = clean(prompt('分享哪首歌？歌名：', '')); if (!song) return;
+    const artist = clean(prompt('歌手（可空）：', '') || '');
+    pending.push({ text: `[音乐 ${song}${artist ? ' - ' + artist : ''}]` }); renderPending();
+    toast('已放进待发，点 ↑ 发出去');
+  };
   $('#hName').onclick = async () => {
     if (!CHAR) return;
     const v = prompt('给 TA 写个备注（空着 = 用原名）', CHAR.remark || '');
@@ -1187,6 +1332,8 @@ async function boot() {
     ALT = (await kvGet('alt')) || null;
   } catch (e) { toast('本地数据库打不开：' + e.message, 5000); }
   render();
+  checkAway();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkAway(); });
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

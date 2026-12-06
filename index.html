@@ -42,17 +42,21 @@
 
   <footer id="bar">
     <div id="quoteBar" hidden><span>❝</span><span id="quoteText"></span><button id="quoteX" aria-label="取消引用">✕</button></div>
-    <div class="inrow">
-      <div class="tools">
-        <button class="icon" id="tVoice" title="语音条">🎙</button>
-        <button class="icon" id="tImg" title="发图片">🖼</button>
-        <button class="icon" id="tPay" title="转账">💰</button>
-        <button class="icon" id="bRegen" title="重说">↻</button>
+    <div id="toolPanel" hidden>
+      <div class="tgrid">
+        <button id="tImg"><span>🖼</span>图片</button>
+        <button id="tPay"><span>💰</span>转账</button>
+        <button id="tMusic"><span>🎵</span>音乐</button>
+        <button id="bRegen"><span>↻</span>重说</button>
       </div>
+      <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 删除</div>
+    </div>
+    <div class="inrow">
+      <button class="icon" id="tVoice" aria-label="语音条" title="语音条">🎙</button>
       <textarea id="input" rows="1" placeholder="iMessage" enterkeyhint="enter"></textarea>
+      <button class="icon" id="tPlus" aria-label="更多功能" aria-expanded="false">＋</button>
       <button id="bSend" aria-label="发送">↑</button>
     </div>
-    <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 删除</div>
     <input id="imgFile" type="file" accept="image/*" multiple hidden>
   </footer>
 </div>
@@ -62,6 +66,7 @@
   <button data-open="pSettings">⚙︎ 设置</button>
   <button data-open="pAbout">🙂 关于我</button>
   <button data-open="pMem">🧠 记忆</button>
+  <button data-open="pAlbum">📷 TA 的相册</button>
   <button data-act="meAva">换我的头像</button>
   <button data-act="cover">换封面</button>
   <button data-act="coverPos">调整封面位置</button>
@@ -93,6 +98,13 @@
     <button id="sVoiceTry">试听</button>
     <label>温度 <output id="sTempOut"></output><input id="sTemp" type="range" min="0" max="2" step="0.05"></label>
     <label>带进提示词的消息条数<input id="sCtx" type="number" min="4" max="400" step="1"></label>
+    <label class="row switch"><span>告诉 TA 隔了多久<small>关掉后只写现在的时间，不写「距离上一条过了多久」</small></span><input type="checkbox" id="sGap"></label>
+    <h4 class="sec">回来时 TA 先说话</h4>
+    <label class="row switch"><span>回来时 TA 先说话<small>打开后，你隔久了再打开会自动花一点 token</small></span><input type="checkbox" id="sAway"></label>
+    <label>隔多久算离开（小时）<input id="sAwayH" type="number" min="0.5" step="0.5" inputmode="decimal"></label>
+    <label>最多补几条<small>空着 = TA 自己决定（最多 8 条）</small><input id="sAwayN" type="number" min="1" max="8" inputmode="numeric"></label>
+    <label>规则<small>可用 {{char}} {{user}}</small><textarea id="sAwayRule" rows="2"></textarea></label>
+    <h4 class="sec">其他</h4>
     <label class="row switch"><span>流式输出</span><input type="checkbox" id="sStream"></label>
   </div>
 </section>
@@ -119,6 +131,7 @@
     <label>标签<small>可空，逗号分隔，最多显示 3 个</small><input id="cTags" autocomplete="off"></label>
     <label>TA 说的语言<small>空着 = 不管；例如 日语</small><input id="cLang" autocomplete="off" placeholder="例如 日语"></label>
     <label class="row switch"><span>附中文翻译<small>平时只显示原文，点气泡看翻译</small></span><input type="checkbox" id="cTrans"></label>
+    <label>每轮小提醒<small>发送时加在你最后一条消息前；清空 = 不加；可用 {{char}} {{user}}</small><textarea id="cTip" rows="2"></textarea></label>
     <label>你的名字<small>TA 怎么称呼你</small><input id="cUser" autocomplete="off"></label>
     <label>TA 的时区 / 时差<small>如 Asia/Tokyo，或 +3（比你快 3 小时）；空着=同一时区</small><input id="cTz" autocomplete="off"></label>
     <button id="cBook">📖 世界书</button>
@@ -191,6 +204,15 @@
     <div id="crBox"><img id="crImg" alt=""></div>
     <label>缩放<input id="crZoom" type="range" min="1" max="3" step="0.01"></label>
     <button id="crReset">恢复居中</button>
+  </div>
+</section>
+
+<section class="panel" id="pAlbum" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b>TA 的相册</b><button id="alAdd" class="ok">＋ 上传</button></div>
+  <div class="pb">
+    <p class="note">TA 发照片时只能从这里按名字挑。图片只存在这台手机里，备份会带上。点一张可以改名、删除。</p>
+    <div id="alGrid"></div>
+    <input id="alFile" type="file" accept="image/*" multiple hidden>
   </div>
 </section>
 
