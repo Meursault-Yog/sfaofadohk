@@ -6,8 +6,20 @@
 
 const $ = s => document.querySelector(s);
 const SKEY = 'chuanyin.settings';
+const DEFAULT_REPLY_RULE = `像真人用手机发消息：每一行就是一个气泡，想连发几条就写几行，不要在行首写名字。口语、简短、自然，留意时间和间隔。
+需要时可以用这些格式（单独占一行）：
+[语音 秒数"] 说的话
+[图片] 画面描述
+[转账 金额] 备注
+[收款 金额] / [退回 金额]（处理{{user}}的转账）
+[撤回]
+[音乐 歌名 - 歌手] 想说的话（想分享歌时才用，看人设，别每次都发）
+[引用 对方原话] 你的回复（引用和回复写在同一行）
+不要替{{user}}说话。`;
+const DEFAULT_IMG_STYLE = '写实手机随手拍、自然光、生活感，尽量手不入镜或少露手，不要文字和水印';
 const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 80, stream: true, vision: false, demo: null, theme: '', voice: '', gap: true,
-  away: false, awayHours: 3, awayMax: '', awayRule: '当{{user}}离开多久没回时，{{char}}会主动追发消息，内容根据性格来', awayAnchor: null };
+  away: false, awayHours: 3, awayMax: '', awayRule: '当{{user}}离开多久没回时，{{char}}可以选择主动追发消息或者小号发帖，要求内容符合性格，时间符合作息/睡眠习惯', awayAnchor: null, replyRule: '',
+  imgModel: '', imgBase: '', imgKey: '', imgStyle: '' };
 const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的只写「[图片]」
 
 let S = loadSettings();
@@ -219,6 +231,215 @@ function bubbleInner(m, p) {
   }
 }
 
+/* ---------- 个人空间（私人号朋友圈 + 日程 + 相册/表情） ---------- */
+let spTab = 'moments';
+const ymdKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+function scheduleReminder(now) {
+  const sch = CHAR?.schedule;
+  if (!sch || typeof sch !== 'object') return '';
+  const labels = [[-1, '昨天'], [0, '今天'], [1, '明天']];
+  const lines = [];
+  for (const [off, lb] of labels) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+    const val = (sch[ymdKey(d)] || '').trim();
+    if (val) lines.push(`${lb}（${d.getMonth() + 1}/${d.getDate()} 星期${WEEK[d.getDay()]}）：${val}`);
+  }
+  return lines.join('\n');
+}
+function renderSpace() {
+  if (!CHAR) { $('#spMoments').innerHTML = '<p class="note">还没有角色。</p>'; return; }
+  if (spTab === 'moments') {
+    const ms = CHAR.moments || [];
+    if (ms.length && (CHAR.momentsSeen || 0) < ms[ms.length - 1].ts) { CHAR.momentsSeen = ms[ms.length - 1].ts; saveChar(); }
+    altDot();
+  }
+  $('#spTitle').textContent = `${shownName()} 的个人空间`;
+  $('#spAv').replaceChildren(avatarEl(false));
+  $('#spName').textContent = shownName();
+  $('#spSub').textContent = CHAR.sig || (CHAR.place ? '📍 ' + CHAR.place : '私人空间 · 朋友圈与日程');
+  document.querySelectorAll('#pSpace .spSeg button').forEach(b => b.classList.toggle('on', b.dataset.tab === spTab));
+  $('#spMoments').hidden = spTab !== 'moments';
+  $('#spSchedule').hidden = spTab !== 'schedule';
+  $('#spMedia').hidden = spTab !== 'media';
+  const act = $('#spAct');
+  if (spTab === 'moments') { act.textContent = busy ? '生成中…' : '✨ 刷动态'; act.disabled = busy; act.hidden = false; renderMoments(); }
+  else if (spTab === 'schedule') { act.textContent = busy ? '生成中…' : '✨ 写日程'; act.disabled = busy; act.hidden = false; renderSchedule(); }
+  else { act.hidden = true; renderSpaceMedia(); }
+}
+function renderMoments() {
+  const box = $('#spMoments'); box.innerHTML = '';
+  const ms = CHAR?.moments || [];
+  if (!ms.length) {
+    box.innerHTML = '<p class="note" style="text-align:center;margin:28px 0">还没有私人号朋友圈。<br>点右上「✨ 刷动态」看看 TA 最近想发什么，或者聊着聊着 TA 也会自己发。</p>';
+    return;
+  }
+  for (const item of [...ms].reverse()) {
+    const p = parseLine(item.text);
+    const el = document.createElement('article'); el.className = 'altPost';
+    const av = document.createElement('div'); av.className = 'altAv'; av.append(avatarEl(false));
+    const body = document.createElement('div'); body.className = 'altBody';
+    const row = document.createElement('div'); row.className = 'altRow';
+    const tag = item.vis === 'only' ? '<span class="spTag only">🔒 仅两人可见</span>' : item.vis === 'close' ? '<span class="spTag close">🟢 挚友可见</span>' : '';
+    row.innerHTML = `<b>${esc(shownName())}</b>${tag}<span>· ${esc(fmtPostTime(item.ts))}</span><button class="altMore" aria-label="更多">⋯</button>`;
+    row.querySelector('.altMore').onclick = () => openSheet([
+      ['编辑', async () => {
+        const v = prompt('修改这条朋友圈：', item.text);
+        if (v === null) return;
+        item.text = v.trim(); await saveChar(); renderMoments();
+      }],
+      ['切换可见范围', async () => {
+        item.vis = item.vis === 'only' ? 'close' : item.vis === 'close' ? '' : 'only';
+        await saveChar(); renderMoments();
+      }],
+      ['删除', async () => {
+        if (!confirm('删除这条私人号朋友圈？')) return;
+        CHAR.moments = (CHAR.moments || []).filter(x => x.id !== item.id);
+        await saveChar(); renderMoments();
+      }, 'danger'],
+    ], '私人号朋友圈');
+    const txt = document.createElement('div'); txt.className = 'altTxt' + (p.tr ? ' has-tr' : '');
+    txt.innerHTML = esc(p.tr ? p.text : item.text) + (p.tr ? `<div class="reveal tr"><span>${esc(p.tr)}</span>${canSpeak() ? '<button class="say" aria-label="读出来">🔊</button>' : ''}</div>` : '');
+    if (p.tr) txt.onclick = e => {
+      if (e.target.closest('.say')) { e.stopPropagation(); speak(p.text); return; }
+      txt.classList.toggle('open');
+    };
+    body.append(row, txt);
+    const ph = item.photo && albumFind(item.photo);
+    if (ph?.img) {
+      const im = document.createElement('img'); im.className = 'spPhoto'; im.src = ph.img; im.alt = ph.name;
+      im.onclick = () => viewImage(ph.img);
+      body.append(im);
+    }
+    el.append(av, body); box.append(el);
+  }
+}
+async function genMoment() {
+  if (busy || !CHAR) return;
+  busy = true; setBusy(); renderSpace();
+  try {
+    const p = buildPrompt(), c = charName(), u = userName();
+    p.messages[0].content += `\n\n【发一条私人号朋友圈】\n现在请${c}在自己的私人号朋友圈（微信朋友圈 / Ins 挚友风格，和公开的 forum 小号不同，这是私人号，${u}能看到）发一条最新动态。` +
+      `可以按此刻心情与和${u}最近的聊天写日常、暗戳戳撒娇或抱怨。只输出一行：[朋友圈 仅两人可见 正文] 或 [朋友圈 挚友可见 正文] 或 [朋友圈 正文]` +
+      `${(PREFS.album || []).length ? '（想配相册里的图可在行末写 [照片 名字]）' : ''}。`;
+    let text;
+    if (isDemo()) {
+      await new Promise(r => setTimeout(r, 600));
+      text = `[朋友圈 仅两人可见 （试玩）今天好安静，某人是不是又在偷偷熬夜]`;
+    } else text = await callApi(p.messages, () => {}, false);
+    const lines = splitReply(text);
+    let { moments } = takePosts(lines);
+    if (!moments.length && lines.length) moments = [{ vis: 'only', photo: '', text: lines.join('\n') }];
+    if (moments.length) {
+      addMoments(moments, Date.now());
+      CHAR.momentsSeen = CHAR.moments[CHAR.moments.length - 1].ts;
+      await saveChar(); toast('刷出一条新动态');
+    }
+  } catch (e) { toast('刷动态失败：' + e.message, 4000); }
+  finally { busy = false; setBusy(); renderSpace(); }
+}
+const DEFAULT_SCH_RULE = '每天安排 1-3 个工作/固定行程和 0-1 个个人行程（如健身、看电影、打游戏、休息等），标注周几、具体时间、名称、地点，符合作息与性格。工作行程一般要完成（特殊性格可摆烂或请假），和朋友有约一般会赴约，独处个人行程可选择性完成。';
+let calYear = new Date().getFullYear(), calMonth = new Date().getMonth(), calSel = ymdKey(new Date());
+function renderSchedule() {
+  const box = $('#spSchedule'); box.innerHTML = '';
+  const sch = CHAR.schedule || {};
+  const todayKey = ymdKey(new Date());
+
+  // 折叠规则区
+  const det = document.createElement('details'); det.className = 'schRuleBox';
+  det.innerHTML = `<summary>⚙︎ 日程生成规则（只在点「✨ 写日程」时用，不占聊天 token）</summary><textarea rows="5" placeholder="写下这个角色的行程风格、参考项目…"></textarea><p class="note">改完点外面自动保存；清空 = 恢复默认。聊天只自动带昨天/今天/明天。</p>`;
+  const ta = det.querySelector('textarea');
+  ta.value = (CHAR.schRule || '').trim() || DEFAULT_SCH_RULE;
+  ta.onchange = async () => {
+    const v = ta.value.trim();
+    CHAR.schRule = (!v || v === DEFAULT_SCH_RULE) ? '' : v;
+    await saveChar(); toast('日程规则已保存');
+  };
+  box.append(det);
+
+  // 月历头：‹ 2026年12月 › + 回到今天
+  const nav = document.createElement('div'); nav.className = 'calNav';
+  nav.innerHTML = `<button class="calBtn" aria-label="上个月">‹</button><b>${calYear}年${calMonth + 1}月</b><button class="calBtn" aria-label="下个月">›</button><button class="calToday">今天</button>`;
+  nav.children[0].onclick = () => { if (--calMonth < 0) { calMonth = 11; calYear--; } renderSchedule(); };
+  nav.children[2].onclick = () => { if (++calMonth > 11) { calMonth = 0; calYear++; } renderSchedule(); };
+  nav.children[3].onclick = () => { const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSel = todayKey; renderSchedule(); };
+  box.append(nav);
+
+  // 星期头 + 月历格
+  const grid = document.createElement('div'); grid.className = 'calGrid';
+  for (const w of WEEK) { const h = document.createElement('span'); h.className = 'calWk'; h.textContent = w; grid.append(h); }
+  const firstDow = new Date(calYear, calMonth, 1).getDay();
+  const daysInMon = new Date(calYear, calMonth + 1, 0).getDate();
+  for (let i = 0; i < firstDow; i++) grid.append(document.createElement('span'));
+  for (let day = 1; day <= daysInMon; day++) {
+    const k = `${calYear}-${pad(calMonth + 1)}-${pad(day)}`;
+    const btn = document.createElement('button');
+    btn.className = 'calDay' + (k === todayKey ? ' today' : '') + (k === calSel ? ' sel' : '') + ((sch[k] || '').trim() ? ' has' : '');
+    btn.textContent = day;
+    btn.onclick = () => { calSel = k; renderSchedule(); };
+    grid.append(btn);
+  }
+  box.append(grid);
+
+  // 选中那天的详情卡
+  const [sy, sm, sd] = calSel.split('-').map(Number);
+  const sDate = new Date(sy, sm - 1, sd);
+  const val = (sch[calSel] || '').trim();
+  const card = document.createElement('div'); card.className = 'calDetail';
+  card.innerHTML = `<div class="calDH"><b>${sm}月${sd}日 星期${WEEK[sDate.getDay()]}${calSel === todayKey ? ' · 今天' : ''}</b><button class="ok">${val ? '编辑' : '＋ 添加'}</button></div>` +
+    `<div class="schVal${val ? '' : ' empty'}">${esc(val || '这天还没有写日程')}</div>`;
+  card.querySelector('button').onclick = async () => {
+    const v = prompt(`${sm}月${sd}日（星期${WEEK[sDate.getDay()]}）的安排（清空 = 删除）`, val);
+    if (v === null) return;
+    CHAR.schedule ||= {};
+    if (v.trim()) CHAR.schedule[calSel] = v.trim(); else delete CHAR.schedule[calSel];
+    await saveChar(); renderSchedule();
+  };
+  box.append(card);
+}
+async function genSchedule() {
+  if (busy || !CHAR) return;
+  busy = true; setBusy(); renderSpace();
+  try {
+    const now = new Date(), c = charName();
+    const days = [];
+    for (let off = 0; off < 7; off++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+      days.push(`${ymdKey(d)}（星期${WEEK[d.getDay()]}）`);
+    }
+    const rule = sub((CHAR.schRule || '').trim() || DEFAULT_SCH_RULE);
+    const messages = [
+      { role: 'system', content: `你是「${c}」。根据你的人设、职业和作息习惯，写出接下来 7 天的日程安排。\n日程规则：${rule}\n严格按以下格式输出 7 行（每天一行，当天多个行程用「；」隔开），不要多余说明：\nYYYY-MM-DD | 当天安排` },
+      { role: 'user', content: `【${c}的设定】\n${sub(CHAR.persona || '普通人')}\n\n【需要安排的 7 天】\n${days.join('\n')}` },
+    ];
+    let text;
+    if (isDemo()) {
+      await new Promise(r => setTimeout(r, 600));
+      const samples = ['上午练习室排练，晚上录新歌，凌晨才睡', '拍杂志画报，下午和队友吃饭', '休假一天，睡到中午，晚上去咖啡馆', '电台录制，晚上直播营业', '声乐课 + 健身，早点休息', '打歌舞台彩排，深夜收工', '签售会，结束后回宿舍发呆'];
+      text = days.map((ds, i) => `${ds.slice(0, 10)} | （试玩）${samples[i]}`).join('\n');
+    } else text = await callApi(messages, () => {}, false);
+    CHAR.schedule ||= {};
+    let n = 0;
+    for (const raw of text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')) {
+      const m = raw.trim().match(/^(\d{4}-\d{2}-\d{2})\s*[|｜:：]\s*(.+)$/);
+      if (m) { CHAR.schedule[m[1]] = m[2].trim(); n++; }
+    }
+    if (!n) toast('没读懂返回格式，再试一次');
+    else { await saveChar(); toast(`已生成 ${n} 天日程`); }
+  } catch (e) { toast('生成日程失败：' + e.message, 4000); }
+  finally { busy = false; setBusy(); renderSpace(); }
+}
+function renderSpaceMedia() {
+  const box = $('#spMedia'); box.innerHTML = '';
+  const alN = (PREFS.album || []).length, stN = STK().ta.length;
+  const c1 = document.createElement('button'); c1.className = 'spCard';
+  c1.innerHTML = `<div><b>📷 ${esc(shownName())} 的相册</b><small>已存 ${alN} 张照片（上传的与冲洗收进来的）</small></div><span>›</span>`;
+  c1.onclick = () => { renderAlbum(); $('#pAlbum').hidden = false; };
+  const c2 = document.createElement('button'); c2.className = 'spCard';
+  c2.innerHTML = `<div><b>😀 ${esc(shownName())} 的表情包</b><small>${stN} 个（含收藏的 ♡ 与 TA 自己的）</small></div><span>›</span>`;
+  c2.onclick = () => { stkLib = 'ta'; renderStk(); $('#pStk').hidden = false; };
+  box.append(c1, c2);
+}
+
 /* ---------- 提示词 ---------- */
 function sub(s) {
   return (s || '').replace(/\{\{char\}\}|<BOT>/gi, charName()).replace(/\{\{user\}\}|<USER>/gi, userName());
@@ -249,6 +470,153 @@ function defaultTip(c) {
   if (!c.lang) return '';
   return c.translate ? `（提醒：照【语言】那节来；${c.lang}的行末尾附〔译：…〕，中文的行不用）` : '（提醒：照【语言】那节来）';
 }
+/* ---------- forum（小号） ----------
+   每次回复时带一段「小号提醒」（角色页可改，清空 = 不发）；TA 写的 [小号 马甲名@ID 帖子内容]（或 [小号 帖子内容]）不进气泡，变成时间线上的一条。
+   最近几条小号帖原样放进提示词，让 TA 记得自己发过什么。 */
+const ALT_TIP = '聊到这里，{{char}}想不想在自己的私人小号（forum，马甲账号，没人知道是谁）上发点什么？想发就在回复里单独写一行：[小号 马甲名@ID 帖子内容]（马甲名和@ID由{{char}}按人设自己起，起好后沿用同一个，也可以省略直接写 [小号 帖子内容]）；不想就别写。小号不点名道姓，语气和内容看人设和此刻的心情，别每次都发。';
+const ALT_SHOW = 6;   // 最近几条小号帖放进提示词
+const ALT_RE = /^\[小号(?:\]\s*|[\s:：]+)([\s\S]*?)\s*$/;
+const altTip = () => sub(CHAR?.altTip ?? ALT_TIP).trim();
+/* 解析 [小号 马甲名@ID 正文] 或 [小号 正文] */
+function parseAltPost(raw) {
+  let t = raw.replace(/\](\s*[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：])/, '$1').replace(/\]\s*$/, '').trim();
+  if (!t) return null;
+  let name = '', handle = '';
+  const m = t.match(/^([^\s@]{1,24})(@[A-Za-z0-9_.-]{1,24})(?:[\s:：]+)([\s\S]+)$/);
+  if (m) { name = m[1].trim(); handle = m[2].trim(); t = m[3].trim(); }
+  else {
+    const m2 = t.match(/^(@[A-Za-z0-9_.-]{1,24})(?:[\s:：]+)([\s\S]+)$/);
+    if (m2) { handle = m2[1].trim(); t = m2[2].trim(); }
+  }
+  return t ? { name, handle, text: t } : null;
+}
+/* 解析 [朋友圈 仅两人可见 正文] / [朋友圈 挚友可见 正文] / [朋友圈 正文] */
+const MOM_RE = /^\[朋友圈(?:\]\s*|[\s:：]+)([\s\S]*?)\s*$/;
+function parseMomentLine(raw) {
+  let t = raw.replace(/\](\s*[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：])/, '$1').replace(/\]\s*$/, '').trim();
+  if (!t) return null;
+  let vis = '', photo = '';
+  const mv = t.match(/^(?:🔒\s*)?(仅两人可见|仅你可见|挚友可见|挚友|密友|公开)(?:[\s:：]+)([\s\S]+)$/);
+  if (mv) { vis = /仅/.test(mv[1]) ? 'only' : /挚|密/.test(mv[1]) ? 'close' : ''; t = mv[2].trim(); }
+  const mp = t.match(/\[照片\s*([^\]]+)\]/);
+  if (mp) { photo = mp[1].trim(); t = t.replace(mp[0], '').trim(); }
+  return (t || photo) ? { vis, photo, text: t } : null;
+}
+/* 从 TA 的回复里拿出 [小号 …] 和 [朋友圈 …] 那几行：posts/moments 分别存，rest 照常当气泡 */
+function takePosts(lines) {
+  const posts = [], moments = [], rest = [];
+  for (const l of lines) {
+    const m = /^\[小号/.test(l) && l.match(ALT_RE);
+    if (m) { const p = parseAltPost(m[1]); if (p) posts.push(p); continue; }
+    const mm = /^\[朋友圈/.test(l) && l.match(MOM_RE);
+    if (mm) { const p = parseMomentLine(mm[1]); if (p) moments.push(p); continue; }
+    rest.push(l);
+  }
+  return { posts, moments, rest };
+}
+function addMoments(items, ts) {
+  if (!items.length || !CHAR) return;
+  CHAR.moments ||= [];
+  items.forEach((it, i) => CHAR.moments.push({ id: uid(), text: it.text || '', vis: it.vis || '', photo: it.photo || '', ts: ts + i }));
+  altDot();
+}
+function addPosts(items, ts) {
+  if (!items.length || !CHAR) return;
+  CHAR.posts ||= [];
+  items.forEach((it, i) => {
+    const p = typeof it === 'string' ? { text: it } : it;
+    if (p.name) CHAR.altName = p.name;
+    if (p.handle) CHAR.altHandle = p.handle;
+    CHAR.posts.push({ id: uid(), text: p.text, name: p.name || CHAR.altName || '', handle: p.handle || CHAR.altHandle || '', ts: ts + i });
+  });
+  altDot();
+}
+function altUnread() {
+  const ps = CHAR?.posts || [];
+  return ps.length && ps[ps.length - 1].ts > (CHAR?.altSeen || 0);
+}
+function momentUnread() {
+  const ms = CHAR?.moments || [];
+  return ms.length && ms[ms.length - 1].ts > (CHAR?.momentsSeen || 0);
+}
+function altDot() {
+  const a = !!altUnread(), s = !!momentUnread();
+  $('#bMenu')?.classList.toggle('has-dot', a || s);
+  if ($('#mAltDot')) $('#mAltDot').hidden = !a;
+  if ($('#mSpaceDot')) $('#mSpaceDot').hidden = !s;
+}
+function altAvEl() {
+  if (CHAR?.altAva) { const i = document.createElement('img'); i.src = CHAR.altAva; i.alt = ''; return i; }
+  const s = document.createElement('span'); s.textContent = '🕶️'; return s;
+}
+function fmtPostTime(ts) {
+  const d = new Date(ts), l = dayLabel(d);
+  return l === '今天' ? hm(d) : l === '昨天' ? '昨天 ' + hm(d) : `${d.getMonth() + 1}月${d.getDate()}日 ${hm(d)}`;
+}
+function renderAlt() {
+  if (!CHAR) { $('#altList').innerHTML = '<p class="note">还没有角色。</p>'; return; }
+  const ps = CHAR.posts || [];
+  if (ps.length && (CHAR.altSeen || 0) < ps[ps.length - 1].ts) {
+    CHAR.altSeen = ps[ps.length - 1].ts;
+    saveChar();
+  }
+  altDot();
+  const nm = CHAR.altName || '（还没起马甲名）';
+  const hd = CHAR.altHandle || '';
+  $('#altTitle').textContent = '🕶️ forum';
+  $('#altAvBtn').replaceChildren(altAvEl());
+  $('#altName').textContent = nm;
+  $('#altHandle').textContent = (hd ? hd + ' · ' : '') + `${ps.length} 条帖子`;
+  $('#altBio').textContent = CHAR.altBio || '';
+  const box = $('#altList'); box.innerHTML = '';
+  if (!ps.length) {
+    box.innerHTML = '<p class="note" style="text-align:center;margin:28px 0">还没有帖子。<br>聊着聊着 TA 想发就会自己起个马甲发在这里。</p>';
+    return;
+  }
+  for (const post of [...ps].reverse()) {
+    const p = parseLine(post.text);
+    const pnm = post.name || CHAR.altName || '匿名';
+    const phd = post.handle || CHAR.altHandle || '';
+    const el = document.createElement('article'); el.className = 'altPost';
+    const av = document.createElement('div'); av.className = 'altAv'; av.append(altAvEl());
+    const body = document.createElement('div'); body.className = 'altBody';
+    const row = document.createElement('div'); row.className = 'altRow';
+    row.innerHTML = `<b>${esc(pnm)}</b><span>${phd ? esc(phd) + ' · ' : ''}${esc(fmtPostTime(post.ts))}</span><button class="altMore" aria-label="更多">⋯</button>`;
+    row.querySelector('.altMore').onclick = () => openSheet([
+      ['编辑', async () => {
+        const v = prompt('修改这条小号帖：', post.text);
+        if (v === null) return;
+        const t = v.trim(); if (!t) { toast('不能改成空的'); return; }
+        post.text = t; await saveChar(); renderAlt();
+      }],
+      ['复制', () => navigator.clipboard?.writeText(p.tr ? p.text : post.text).then(() => toast('已复制'), () => toast('复制不了'))],
+      ['删除', async () => {
+        if (!confirm('删除这条小号帖？')) return;
+        CHAR.posts = (CHAR.posts || []).filter(x => x.id !== post.id);
+        await saveChar(); renderAlt();
+      }, 'danger'],
+    ], '小号帖');
+    const txt = document.createElement('div'); txt.className = 'altTxt' + (p.tr ? ' has-tr' : '');
+    txt.innerHTML = esc(p.tr ? p.text : post.text) + (p.tr ? `<div class="reveal tr"><span>${esc(p.tr)}</span>${canSpeak() ? '<button class="say" aria-label="读出来">🔊</button>' : ''}</div>` : '');
+    if (p.tr) txt.onclick = e => {
+      if (e.target.closest('.say')) { e.stopPropagation(); speak(p.text); return; }
+      txt.classList.toggle('open');
+    };
+    body.append(row, txt); el.append(av, body); box.append(el);
+  }
+}
+async function editAltProfile() {
+  if (!CHAR) return;
+  const nm = prompt('小号昵称（空着 = 匿名小号）', CHAR.altName || '');
+  if (nm === null) return;
+  let hd = prompt('小号 @ID（如 @night_fox，可空）', CHAR.altHandle || '');
+  if (hd === null) return;
+  hd = hd.trim(); if (hd && !hd.startsWith('@')) hd = '@' + hd;
+  const bio = prompt('小号简介（可空）', CHAR.altBio || '');
+  if (bio === null) return;
+  CHAR.altName = nm.trim(); CHAR.altHandle = hd; CHAR.altBio = bio.trim();
+  await saveChar(); renderAlt(); toast('小号资料已更新');
+}
 function buildPrompt() {
   const now = new Date();
   const c = charName(), u = userName();
@@ -264,17 +632,9 @@ function buildPrompt() {
   if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
   if (CHAR?.example) sys.push('【对话示例】\n' + sub(CHAR.example));
   sys.push('【时间】\n' + timeBlock(now));
-  sys.push(`【回复方式】
-像真人用手机发消息：每一行就是一个气泡，想连发几条就写几行，不要在行首写名字。口语、简短、自然，留意时间和间隔。
-需要时可以用这些格式（单独占一行）：
-[语音 秒数"] 说的话
-[图片] 画面描述
-[转账 金额] 备注
-[收款 金额] / [退回 金额]（处理${u}的转账）
-[撤回]
-[音乐 歌名 - 歌手] 想说的话（想分享歌时才用，看人设，别每次都发）
-[引用 对方原话] 你的回复（引用和回复写在同一行）
-不要替${u}说话。`);
+  const rem = scheduleReminder(now);
+  if (rem) sys.push('【⏰提醒】\n' + rem);
+  sys.push('【回复方式】\n' + sub((S.replyRule || '').trim() || DEFAULT_REPLY_RULE));
 
   const stk = STK();
   if (stk.ta.length) sys.push(`【${c}的表情包】\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
@@ -288,7 +648,24 @@ function buildPrompt() {
   const album = PREFS.album || [];
   if (album.length) sys.push(`【${c}的相册】\n发自己的照片时用：[照片 名字] 想说的话。只能用下面这些名字；相册里没有的东西，照旧用 [图片] 描述。\n` +
     album.map(a => '- ' + a.name + (a.desc ? '：' + sub(a.desc) : '')).join('\n'));
+  const moms = (CHAR?.moments || []).slice(-3);
+  if (moms.length) {
+    const fmtYmd = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)}`; };
+    sys.push(`【${c}最近的私人号朋友圈】\n` + moms.map(m => `[${fmtYmd(m.ts)}]${m.vis === 'only' ? '（仅两人可见）' : m.vis === 'close' ? '（挚友可见）' : ''} ${m.text}`).join('\n'));
+  }
   const lang = (CHAR?.lang || '').trim();
+  const posts = (CHAR?.posts || []).slice(-ALT_SHOW);
+  const atip = altTip();
+  if (atip || posts.length) {
+    const sec = [];
+    if (atip) sec.push(atip);
+    if (CHAR?.altName || CHAR?.altHandle) sec.push(`当前马甲：${CHAR.altName || ''}${CHAR.altHandle || ''}`);
+    if (posts.length) {
+      const fmtYmd = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)}`; };
+      sec.push('最近发的帖：\n' + posts.map(p => `[${fmtYmd(p.ts)}] ${p.text}`).join('\n'));
+    }
+    sys.push('【小号】\n' + sec.join('\n\n'));
+  }
   if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
     (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
   const hist = MSGS.slice(histStart());
@@ -392,7 +769,9 @@ async function demoReply(p, onText) {
     const k = MSGS.length % v.length;
     lines.push(...v[k], ...v[(k + 1) % v.length]);
   }
+  if (last && /图片|照片|自拍|午餐|看看|画图|冲洗/.test(last.text)) lines.push('[图片] 傍晚咖啡馆窗边的冰美式和半张侧脸');
   lines.push(`[语音 4"] 现在是${partOfDay(now.getHours())} ${hm(now)}，世界书命中 ${p.hits} 条`);
+  if (altTip() && MSGS.length % 2 === 0) lines.push(`[小号 凌晨不睡觉@night_000 （试玩）有些人回消息的速度真是让人火大]`);
   const full = lines.join('\n');
   await new Promise(r => setTimeout(r, 500));
   for (let i = 1; i <= full.length; i += 3) {
@@ -431,9 +810,12 @@ async function generate() {
     return;
   }
   draft.remove();
-  const parts = splitReply(text);
+  const { posts, moments, rest: parts } = takePosts(splitReply(text));
   const up = estTok(JSON.stringify(p.messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(x => x.text || '[img]'))));
   const t0 = Date.now();
+  if (posts.length) addPosts(posts, t0);
+  if (moments.length) addMoments(moments, t0);
+  if (posts.length || moments.length) await saveChar();
   parts.forEach((t, i) => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + i }));
   await applyCollect(MSGS.slice(-parts.length));
   if (parts.length) MSGS[MSGS.length - 1].meta = { up, down: estTok(text) };
@@ -539,6 +921,7 @@ function header() {
   const n = CHAR ? oldUnsummarized().length : 0;
   $('#memTip').hidden = n <= MEM_TIP_AT;
   $('#memTip').textContent = `有 ${n} 条旧聊天还没整理进记忆 ›`;
+  altDot();
 }
 function scrollEnd() { const sc = $('#scroller'); sc.scrollTop = sc.scrollHeight; }
 function onScroll() {}   // 顶部现在固定，不再收起成细栏
@@ -571,7 +954,7 @@ function msgRow(m, p, runEnd, opts = {}) {
     const im = document.createElement('img'); im.className = 'photo'; im.src = src; im.alt = p.name || '图片';
     im.onclick = e => { e.stopPropagation(); viewImage(src); };
     b.append(im);
-    const capText = m.img ? m.text : p.text;
+    const capText = m.developed ? '' : (m.img ? m.text : p.text);
     if (capText) { const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = capText; b.append(cap); }
   } else {
     if (['transfer', 'recv', 'return'].includes(p.kind)) b.classList.add('card');
@@ -597,6 +980,29 @@ function msgRow(m, p, runEnd, opts = {}) {
     pb.children[0].onclick = () => fire([`[收款 ${p.amount}]`]);
     pb.children[1].onclick = () => fire([`[退回 ${p.amount}]`]);
     col.append(pb);
+  }
+  if (!opts.pending && m.id && !me && p.kind === 'pic') {
+    const db = document.createElement('div'); db.className = 'picbtns';
+    if (!m.img) {
+      const b1 = document.createElement('button');
+      b1.textContent = developing.has(m.id) ? '🎞️ 冲洗中…' : '🎞️ 冲洗';
+      b1.disabled = developing.has(m.id);
+      b1.onclick = () => developMsg(m, p.text);
+      db.append(b1);
+    } else if (m.developed) {
+      const b1 = document.createElement('button');
+      b1.textContent = developing.has(m.id) ? '冲洗中…' : '↻ 重洗';
+      b1.disabled = developing.has(m.id);
+      b1.onclick = () => developMsg(m, p.text);
+      const b2 = document.createElement('button');
+      b2.textContent = '📥 收进相册';
+      b2.onclick = () => saveDevelopedToAlbum(m, p.text);
+      const b3 = document.createElement('button');
+      b3.textContent = '退回描述';
+      b3.onclick = async () => { delete m.img; delete m.developed; await saveMsgs(); render(); };
+      db.append(b1, b2, b3);
+    }
+    if (db.children.length) col.append(db);
   }
   if (runEnd && m.ts) { const t = document.createElement('div'); t.className = 'time'; t.textContent = hm(new Date(m.ts)) + (m.edited ? ' · 已编辑' : ''); col.append(t); }
   row.append(col);
@@ -666,7 +1072,7 @@ function showDraft() {
   dots(); list.append(box); scrollEnd();
   return {
     update: t => {
-      const lines = splitReply(t);
+      const lines = takePosts(splitReply(t)).rest;
       if (!lines.length) return dots();
       box.innerHTML = '';
       lines.forEach((l, i) => box.append(msgRow({ role: 'ai', text: l }, parseLine(l), i === lines.length - 1)));
@@ -816,6 +1222,118 @@ function musicSheet(p) {
   ], `🎵 ${p.song}${p.artist ? ' - ' + p.artist : ''}`);
 }
 
+/* ---------- 画图（冲洗照片 + 立绘参考锁脸） ---------- */
+const developing = new Set();
+function demoPhoto(desc) {
+  const cv = document.createElement('canvas'); cv.width = 480; cv.height = 600;
+  const g = cv.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 480, 600);
+  gr.addColorStop(0, '#2c243b'); gr.addColorStop(0.55, '#47365c'); gr.addColorStop(1, '#1e283a');
+  g.fillStyle = gr; g.fillRect(0, 0, 480, 600);
+  g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(28, 28, 424, 430);
+  g.fillStyle = '#fff'; g.font = '600 22px -apple-system, PingFang SC, sans-serif';
+  g.fillText('🎞️ 试玩冲洗样本', 46, 84);
+  g.font = '18px -apple-system, PingFang SC, sans-serif'; g.fillStyle = 'rgba(255,255,255,.88)';
+  const s = String(desc || '一张生活照');
+  for (let i = 0, y = 136; i < s.length && y < 430; i += 18, y += 30) g.fillText(s.slice(i, i + 18), 46, y);
+  g.fillStyle = 'rgba(255,255,255,.6)'; g.font = '15px ui-monospace, monospace';
+  const d = new Date(); g.fillText(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)} · ${charName()}`, 46, 540);
+  return cv.toDataURL('image/jpeg', 0.86);
+}
+async function dataUrlToSmall(src) {
+  if (!src) throw new Error('模型没有返回图片');
+  try {
+    const r = await fetch(src);
+    return await shrinkImage(await r.blob(), 1024, 0.84);
+  } catch { return src; }
+}
+async function callImageApi(desc) {
+  if (isDemo()) { await new Promise(r => setTimeout(r, 700)); return demoPhoto(desc); }
+  const model = (S.imgModel || '').trim();
+  if (!model) throw new Error('先在「⚙︎ 设置 → 画图」里填画图模型（如 gemini-2.5-flash-image）');
+  const base = (S.imgBase || S.base || '').trim().replace(/\/+$/, '');
+  const key = (S.imgKey || S.key || '').trim();
+  if (!base || !key) throw new Error('画图需要 API 地址和 API Key');
+  const ref = CHAR?.refImg || CHAR?.avatar || null;
+  const style = (S.imgStyle || '').trim() || DEFAULT_IMG_STYLE;
+  const prompt = (ref ? `参考图里是「${charName()}」，请保持与参考图一致的长相、五官、发色、发型和气质，画出同一个人。\n` : `角色：${charName()}。\n`) +
+    `画面内容：${desc || '一张生活照'}\n风格要求：${style}`;
+
+  // 1) Google Gemini 官方原生接口（自动把 /v1beta/openai 转成原生 generateContent）
+  if (/generativelanguage\.googleapis\.com/i.test(base)) {
+    const root = base.replace(/\/openai.*$/i, '').replace(/\/models.*$/i, '');
+    const url = `${root}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const parts = [];
+    if (ref && ref.startsWith('data:')) {
+      const m = ref.match(/^data:([^;]+);base64,(.+)$/);
+      if (m) parts.push({ inlineData: { mimeType: m[1], data: m[2] } });
+    }
+    parts.push({ text: prompt });
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['IMAGE', 'TEXT'] } }),
+    });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+    const j = await r.json();
+    const ps = j.candidates?.[0]?.content?.parts || [];
+    const imgPart = ps.find(x => x.inlineData?.data);
+    if (!imgPart) throw new Error('Gemini 没返回图片：' + (ps.find(x => x.text)?.text || '空响应').slice(0, 100));
+    return await dataUrlToSmall(`data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`);
+  }
+
+  // 2) 中转站的 Gemini 生图模型：走 /chat/completions
+  if (/gemini/i.test(model)) {
+    const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
+    const content = ref ? [{ type: 'image_url', image_url: { url: ref } }, { type: 'text', text: prompt }] : prompt;
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content }], modalities: ['image', 'text'] }),
+    });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+    const j = await r.json();
+    const msg = j.choices?.[0]?.message || {};
+    const imgUrl = msg.images?.[0]?.image_url?.url || msg.images?.[0]?.url
+      || (typeof msg.content === 'string' && (msg.content.match(/data:image\/[a-zA-Z+]+;base64,[A-Za-z0-9+/=]+/)?.[0]
+        || msg.content.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/)?.[1]))
+      || (Array.isArray(msg.content) && msg.content.find(x => x.type === 'image_url')?.image_url?.url);
+    if (!imgUrl) throw new Error('返回里没找到图片（可试试把画图 API 地址改成 Google 官方）');
+    return await dataUrlToSmall(imgUrl);
+  }
+
+  // 3) 其他 OpenAI 兼容生图模型（gpt-image-1 / dall-e-3 / imagen 等）
+  const url = /\/images\/generations$/.test(base) ? base : base.replace(/\/chat\/completions$/, '') + '/images/generations';
+  const r = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ model, prompt, n: 1, response_format: 'b64_json' }),
+  });
+  if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+  const j = await r.json();
+  const d = j.data?.[0];
+  const src = d?.b64_json ? 'data:image/png;base64,' + d.b64_json : d?.url;
+  return await dataUrlToSmall(src);
+}
+async function developMsg(m, desc) {
+  if (developing.has(m.id)) return;
+  developing.add(m.id); render();
+  try {
+    const img = await callImageApi(desc);
+    m.img = img; m.developed = true;
+    await saveMsgs();
+    toast('冲洗好了');
+  } catch (e) { toast('冲洗失败：' + e.message, 4500); }
+  finally { developing.delete(m.id); render(); }
+}
+async function saveDevelopedToAlbum(m, desc) {
+  if (!m.img) return;
+  const n = prompt('收进 TA 的相册，起个名字（以后 TA 可以用名字发它）', (desc || '生活照').slice(0, 12));
+  if (n === null) return;
+  const d = prompt('一句描述（可空）', desc || '');
+  if (d === null) return;
+  PREFS.album.push({ id: uid(), name: uniqName(n.replace(/[[\]]/g, '').trim() || '照片', null), desc: d.trim(), img: m.img });
+  await savePrefs();
+  toast('已收进 TA 的相册');
+}
+
 /* ---------- TA 的相册 ---------- */
 function renderAlbum() {
   const g = $('#alGrid'); g.innerHTML = '';
@@ -880,8 +1398,8 @@ async function checkAway() {
   try {
     const p = buildPrompt();
     p.messages[0].content += `\n\n【你不在的时候】\n现在是 ${fmtFull(new Date(now))}。${u}已经 ${ago(gap)} 没有消息了。\n规则：${sub(S.awayRule || DEFAULTS.awayRule)}\n` +
-      `请写出${c}在这段时间里陆续发给${u}的消息${n > 0 ? `，共 ${max} 条` : `（几条由你按性格决定，最多 ${max} 条，也可以只发 1 条）`}。` +
-      `每条单独一行，行首写 @-多久以前，例如 @-2h30m、@-40m，时间在 0 到 ${ago(gap)} 之间，从早到晚排列；其余格式照【回复方式】。只输出这些消息。`;
+      `请写出${c}在这段时间里的动静${n > 0 ? `，共 ${max} 条` : `（几条由你按性格决定，最多 ${max} 条，也可以只发 1 条）`}：可以给${u}发消息，也可以不发消息只去小号发帖（写 [小号 马甲名@ID 内容]），或两边都发；时间符合作息和睡眠习惯。` +
+      `每条单独一行，行首写 @-多久以前，例如 @-2h30m、@-40m，时间在 0 到 ${ago(gap)} 之间，从早到晚排列；其余格式照【回复方式】和【小号】。只输出这些内容。`;
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 700));
@@ -889,9 +1407,17 @@ async function checkAway() {
       text = `@-${h}h （试玩）在忙吗？\n@-40m [语音 3"] まだ起きてる？〔译：还醒着吗？〕\n@-5m 回来了记得说一声`;
     } else text = await callApi(p.messages, () => {}, false);
     const list = parseAway(text, gap, max);
-    const out = [];
-    list.forEach(x => splitReply(x.text).forEach((t, j) => out.push({ id: uid(), role: 'ai', text: t,
-      ts: Math.round(Math.max(last.ts + 6e4, Math.min(now - 6e4, now - x.ago))) + j * 1000 })));
+    const out = [], postsOut = [], momsOut = [];
+    list.forEach(x => {
+      const ts = Math.round(Math.max(last.ts + 6e4, Math.min(now - 6e4, now - x.ago)));
+      const { posts, moments, rest } = takePosts(splitReply(x.text));
+      posts.forEach(t => postsOut.push([t, ts]));
+      moments.forEach(t => momsOut.push([t, ts]));
+      rest.forEach((t, j) => out.push({ id: uid(), role: 'ai', text: t, ts: ts + j * 1000 }));
+    });
+    if (postsOut.length) { postsOut.forEach(([t, ts]) => addPosts([t], ts)); CHAR.posts.sort((a, b) => a.ts - b.ts); }
+    if (momsOut.length) { momsOut.forEach(([t, ts]) => addMoments([t], ts)); CHAR.moments.sort((a, b) => a.ts - b.ts); }
+    if (postsOut.length || momsOut.length) await saveChar();
     out.sort((a, b) => a.ts - b.ts);
     if (out.length) { MSGS.push(...out); await applyCollect(out); await saveMsgs(); }
   } catch { /* 失败就算了，不打扰 */ }
@@ -1028,7 +1554,9 @@ function openPanel(id) {
   if (id === 'pPrompt') fillPrompt();
   if (id === 'pAbout') fillAbout();
   if (id === 'pMem') fillMem();
+  if (id === 'pSpace') renderSpace();
   if (id === 'pAlbum') renderAlbum();
+  if (id === 'pAlt') renderAlt();
   if (id === 'pStk') renderStk();
   $('#' + id).hidden = false;
 }
@@ -1041,6 +1569,9 @@ function fillSettings() {
   $('#sTemp').value = S.temp; $('#sTempOut').textContent = S.temp;
   $('#sCtx').value = S.ctx; $('#sStream').checked = S.stream !== false; $('#sGap').checked = S.gap !== false;
   $('#sAway').checked = !!S.away; $('#sAwayH').value = S.awayHours; $('#sAwayN').value = S.awayMax; $('#sAwayRule').value = S.awayRule;
+  $('#sReplyRule').value = (S.replyRule || '').trim() || DEFAULT_REPLY_RULE;
+  $('#sImgModel').value = S.imgModel || ''; $('#sImgBase').value = S.imgBase || ''; $('#sImgKey').value = S.imgKey || '';
+  $('#sImgStyle').value = (S.imgStyle || '').trim() || DEFAULT_IMG_STYLE;
   fillVoices();
 }
 function saveSettingsForm() {
@@ -1049,6 +1580,9 @@ function saveSettingsForm() {
   S.vision = $('#sVision').checked; S.gap = $('#sGap').checked;
   S.away = $('#sAway').checked; S.awayHours = Math.max(0.5, +$('#sAwayH').value || 3);
   S.awayMax = $('#sAwayN').value.trim(); S.awayRule = $('#sAwayRule').value.trim() || DEFAULTS.awayRule;
+  const rr = $('#sReplyRule').value.trim(); S.replyRule = (!rr || rr === DEFAULT_REPLY_RULE) ? '' : rr;
+  S.imgModel = $('#sImgModel').value.trim(); S.imgBase = $('#sImgBase').value.trim(); S.imgKey = $('#sImgKey').value.trim();
+  const isty = $('#sImgStyle').value.trim(); S.imgStyle = (!isty || isty === DEFAULT_IMG_STYLE) ? '' : isty;
   if (!$('#sVoice').disabled) S.voice = $('#sVoice').value;
   S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 80); S.stream = $('#sStream').checked;
   const demo = $('#sDemo').checked;
@@ -1058,15 +1592,18 @@ function saveSettingsForm() {
   toast(isDemo() ? '已保存（试玩模式）' : '已保存');
 }
 
-let draftAvatar = null, draftBook = null;
+let draftAvatar = null, draftRefImg = null, draftBook = null;
 function fillChar(c) {
-  draftAvatar = c.avatar || null; draftBook = c.book || [];
+  draftAvatar = c.avatar || null; draftRefImg = c.refImg || null; draftBook = c.book || [];
   if (draftAvatar) $('#cAvPrev').src = draftAvatar; else $('#cAvPrev').removeAttribute('src');
+  if (draftRefImg) $('#cRefPrev').src = draftRefImg; else $('#cRefPrev').removeAttribute('src');
+  $('#cRefDel').hidden = !draftRefImg;
   $('#cName').value = c.name || ''; $('#cPersona').value = c.persona || ''; $('#cScenario').value = c.scenario || '';
   $('#cFirst').value = c.first || ''; $('#cExample').value = c.example || '';
   $('#cUser').value = c.user || ''; $('#cTz').value = c.tz || '';
   $('#cLang').value = c.lang || ''; $('#cTrans').checked = !!c.translate;
   $('#cTip').value = c.tip ?? defaultTip(c);
+  $('#cAltTip').value = c.altTip ?? ALT_TIP;
   $('#cPlace').value = c.place || ''; $('#cSig').value = c.sig || ''; $('#cTags').value = c.tags || '';
   $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
   updateBookBtn();
@@ -1211,15 +1748,21 @@ async function saveCharForm() {
     try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { toast('时区认不出：' + tz); return; }
   }
   const isNew = !CHAR;
-  if (!isNew && name !== CHAR.name && MSGS.length &&
-      confirm(`换成了「${name}」。清空和「${CHAR.name}」的旧聊天，从开场白重新开始？\n（想留着就点取消；建议先备份）`)) MSGS = [];
+  const sameChar = !isNew && name === CHAR.name;
+  let cleared = false;
+  if (!isNew && !sameChar && MSGS.length &&
+      confirm(`换成了「${name}」。清空和「${CHAR.name}」的旧聊天，从开场白重新开始？\n（想留着就点取消；建议先备份）`)) { MSGS = []; cleared = true; }
+  const keepAlt = (!isNew && !cleared) ? { posts: CHAR.posts, altName: CHAR.altName, altHandle: CHAR.altHandle, altBio: CHAR.altBio, altAva: CHAR.altAva, altSeen: CHAR.altSeen,
+    moments: CHAR.moments, momentsSeen: CHAR.momentsSeen, schedule: CHAR.schedule, schRule: CHAR.schRule } : {};
   CHAR = {
-    name, remark: !isNew && name === CHAR.name ? CHAR.remark || '' : '', avatar: draftAvatar,
+    ...keepAlt,
+    name, remark: sameChar ? CHAR.remark || '' : '', avatar: draftAvatar, refImg: draftRefImg,
     persona: $('#cPersona').value, scenario: $('#cScenario').value,
     first: $('#cFirst').value, example: $('#cExample').value, user: $('#cUser').value.trim(), tz, book: draftBook || [],
     lang: $('#cLang').value.trim(), translate: $('#cTrans').checked,
     place: $('#cPlace').value.trim(), sig: $('#cSig').value.trim(), tags: $('#cTags').value.trim(),
     tip: (t => t === defaultTip({ lang: $('#cLang').value.trim(), translate: $('#cTrans').checked }) ? undefined : t)($('#cTip').value.trim()),
+    altTip: (t => t === ALT_TIP ? undefined : t)($('#cAltTip').value.trim()),
   };
   await saveChar();
   if ((isNew || !MSGS.length) && CHAR.first.trim()) await addFirst();
@@ -1403,6 +1946,11 @@ function bind() {
   document.querySelectorAll('#toolPanel .tgrid button').forEach(b => b.addEventListener('click', () => togglePanel(false)));
   $('#tImg').onclick = pick($('#imgFile'), addPhotos);
   $('#alAdd').onclick = pick($('#alFile'), addAlbum);
+  $('#altEdit').onclick = editAltProfile;
+  $('#altAvBtn').onclick = pick($('#altAvFile'), async f => { if (!CHAR) return; CHAR.altAva = await shrinkImage(f); await saveChar(); renderAlt(); });
+  $('#avThem').onclick = () => { if (CHAR) openPanel('pSpace'); };
+  document.querySelectorAll('#pSpace .spSeg button').forEach(b => b.onclick = () => { spTab = b.dataset.tab; renderSpace(); });
+  $('#spAct').onclick = () => { if (spTab === 'moments') genMoment(); else if (spTab === 'schedule') genSchedule(); };
   $('#tStk').onclick = stickerPicker;
   document.querySelectorAll('#pStk .seg button').forEach(b => b.onclick = () => { stkLib = b.dataset.lib; renderStk(); });
   $('#stkImport').onclick = async () => { const t = $('#stkPaste').value; if (!t.trim()) return; await importStkText(t); $('#stkPaste').value = ''; };
@@ -1457,6 +2005,8 @@ function bind() {
   $('#cSave').onclick = saveCharForm;
   $('#cImport').onclick = pick($('#cFile'), importCard);
   $('#cAvBtn').onclick = pick($('#cAvFile'), async f => { draftAvatar = await shrinkImage(f); $('#cAvPrev').src = draftAvatar; });
+  $('#cRefBtn').onclick = pick($('#cRefFile'), async f => { draftRefImg = await shrinkImage(f, 1024, 0.86); $('#cRefPrev').src = draftRefImg; $('#cRefDel').hidden = false; });
+  $('#cRefDel').onclick = () => { draftRefImg = null; $('#cRefPrev').removeAttribute('src'); $('#cRefDel').hidden = true; };
   $('#cClear').onclick = async () => {
     if (!confirm('清空和 TA 的全部聊天记录？（不能撤销，建议先备份）')) return;
     MSGS = []; ALT = null; saveAlt(); if (CHAR?.first?.trim()) await addFirst(); else await saveMsgs();

@@ -67,7 +67,8 @@
   <button data-open="pSettings">⚙︎ 设置</button>
   <button data-open="pAbout">🙂 关于我</button>
   <button data-open="pMem">🧠 记忆</button>
-  <button data-open="pAlbum">📷 TA 的相册</button>
+  <button data-open="pSpace" id="mSpace">🏠 个人空间<span class="dot" id="mSpaceDot" hidden></span></button>
+  <button data-open="pAlt" id="mAlt">🕶️ forum<span class="dot" id="mAltDot" hidden></span></button>
   <button data-open="pStk">😀 表情包</button>
   <button data-act="meAva">换我的头像</button>
   <button data-act="cover">换封面</button>
@@ -106,6 +107,13 @@
     <label>隔多久算离开（小时）<input id="sAwayH" type="number" min="0.5" step="0.5" inputmode="decimal"></label>
     <label>最多补几条<small>空着 = TA 自己决定（最多 8 条）</small><input id="sAwayN" type="number" min="1" max="8" inputmode="numeric"></label>
     <label>规则<small>可用 {{char}} {{user}}</small><textarea id="sAwayRule" rows="2"></textarea></label>
+    <h4 class="sec">回复方式</h4>
+    <label>【回复方式】提示词<small>可用 {{char}} {{user}}；清空 = 恢复默认</small><textarea id="sReplyRule" rows="6"></textarea></label>
+    <h4 class="sec">画图（冲洗照片）</h4>
+    <label>画图模型<small>如 gemini-2.5-flash-image；空着 = 不启用</small><input id="sImgModel" autocomplete="off" placeholder="例如 gemini-2.5-flash-image"></label>
+    <label>画图 API 地址<small>空着 = 用上面的 API 地址（支持 Google 官方和中转）</small><input id="sImgBase" type="url" autocomplete="off" placeholder="留空即复用上面的地址"></label>
+    <label>画图 API Key<small>空着 = 用上面的 API Key</small><input id="sImgKey" type="password" autocomplete="off" placeholder="留空即复用上面的 Key"></label>
+    <label>画图风格 / 防翻车<small>每次冲洗自动带上；清空 = 恢复默认</small><textarea id="sImgStyle" rows="2"></textarea></label>
     <h4 class="sec">其他</h4>
     <label class="row switch"><span>流式输出</span><input type="checkbox" id="sStream"></label>
   </div>
@@ -123,6 +131,12 @@
       <button id="cAvBtn">换 TA 的头像</button>
       <input id="cAvFile" type="file" accept="image/*" hidden>
     </div>
+    <div class="avrow refrow">
+      <img id="cRefPrev" alt="">
+      <button id="cRefBtn">上传立绘（画图锁脸用）</button>
+      <button id="cRefDel" class="danger" hidden>清除</button>
+      <input id="cRefFile" type="file" accept="image/*" hidden>
+    </div>
     <label>名字<input id="cName" autocomplete="off"></label>
     <label>设定<small>人设、性格、说话方式</small><textarea id="cPersona" rows="6"></textarea></label>
     <label>场景<small>可空</small><textarea id="cScenario" rows="3"></textarea></label>
@@ -134,6 +148,7 @@
     <label>TA 说的语言<small>空着 = 不管；例如 日语</small><input id="cLang" autocomplete="off" placeholder="例如 日语"></label>
     <label class="row switch"><span>附中文翻译<small>平时只显示原文，点气泡看翻译</small></span><input type="checkbox" id="cTrans"></label>
     <label>每轮小提醒<small>发送时加在你最后一条消息前；清空 = 不加；可用 {{char}} {{user}}</small><textarea id="cTip" rows="2"></textarea></label>
+    <label>小号提醒<small>每次回复时顺带提醒 TA 要不要在马甲小号发帖；清空 = 不发；可用 {{char}} {{user}}</small><textarea id="cAltTip" rows="3"></textarea></label>
     <label>你的名字<small>TA 怎么称呼你</small><input id="cUser" autocomplete="off"></label>
     <label>TA 的时区 / 时差<small>如 Asia/Tokyo，或 +3（比你快 3 小时）；空着=同一时区</small><input id="cTz" autocomplete="off"></label>
     <button id="cBook">📖 世界书</button>
@@ -209,12 +224,50 @@
   </div>
 </section>
 
+<section class="panel" id="pSpace" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b id="spTitle">个人空间</b><button id="spAct" class="ok"></button></div>
+  <div class="pb">
+    <div class="spHead">
+      <div id="spAv" class="altAv"></div>
+      <div class="altMeta">
+        <b id="spName"></b>
+        <small id="spSub"></small>
+      </div>
+    </div>
+    <div class="seg spSeg">
+      <button data-tab="moments" class="on">私人号朋友圈</button>
+      <button data-tab="schedule">日程</button>
+      <button data-tab="media">相册 &amp; 表情</button>
+    </div>
+    <div id="spMoments"></div>
+    <div id="spSchedule" hidden></div>
+    <div id="spMedia" hidden></div>
+  </div>
+</section>
+
 <section class="panel" id="pAlbum" hidden>
   <div class="ph"><button class="back">‹ 返回</button><b>TA 的相册</b><button id="alAdd" class="ok">＋ 上传</button></div>
   <div class="pb">
     <p class="note">TA 发照片时只能从这里按名字挑。图片只存在这台手机里，备份会带上。点一张可以改名、删除。</p>
     <div id="alGrid"></div>
     <input id="alFile" type="file" accept="image/*" multiple hidden>
+  </div>
+</section>
+
+<section class="panel" id="pAlt" hidden>
+  <div class="ph"><button class="back">‹ 返回</button><b id="altTitle">🕶️ forum</b><button id="altEdit" class="ok">改资料</button></div>
+  <div class="pb">
+    <div class="altHead">
+      <button id="altAvBtn" class="altAv" aria-label="换小号头像"></button>
+      <div class="altMeta">
+        <b id="altName"></b>
+        <small id="altHandle"></small>
+        <p id="altBio"></p>
+      </div>
+      <input id="altAvFile" type="file" accept="image/*" hidden>
+    </div>
+    <div id="altList"></div>
+    <p class="note altFoot">聊着聊着 TA 情绪上头时会自己发；发帖提醒可在「角色 → 小号提醒」里改（清空 = 不发）。最近 6 条会原样带进提示词。</p>
   </div>
 </section>
 
