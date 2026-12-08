@@ -6,7 +6,7 @@
 
 const $ = s => document.querySelector(s);
 const SKEY = 'chuanyin.settings';
-const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 40, stream: true, vision: false, demo: null, theme: '', voice: '', gap: true,
+const DEFAULTS = { base: '', key: '', model: '', temp: 0.8, ctx: 80, stream: true, vision: false, demo: null, theme: '', voice: '', gap: true,
   away: false, awayHours: 3, awayMax: '', awayRule: '当{{user}}离开多久没回时，{{char}}会主动追发消息，内容根据性格来', awayAnchor: null };
 const MAX_IMG_IN_PROMPT = 4;   // 最近几张图真的发给模型，更早的只写「[图片]」
 
@@ -137,9 +137,15 @@ function userClock(now) {
   return { text: fmtFull(now), hour: now.getHours(), hm: hm(now), note: '' };
 }
 /* 不在最近上下文里、也还没整理进记忆的旧聊天 */
+/* 最近上下文从哪条开始：先按「条数」往回数，再往前挪到一整批你的消息的开头，
+   不会把你连发的一段话从中间截断（之前 40 条正好切在你一段话中间） */
+function histStart() {
+  let i = Math.max(0, MSGS.length - Math.max(4, +S.ctx || 80));
+  while (i > 0 && !(MSGS[i].role === 'user' && MSGS[i - 1].role !== 'user')) i--;
+  return i;
+}
 function oldUnsummarized() {
-  const keep = Math.max(4, +S.ctx || 40);
-  return MSGS.slice(0, Math.max(0, MSGS.length - keep)).filter(m => !m.sum);
+  return MSGS.slice(0, histStart()).filter(m => !m.sum);
 }
 const shownName = () => CHAR?.remark || charName();
 
@@ -254,7 +260,7 @@ function buildPrompt() {
   const about = sub(PREFS.about?.persona || '').trim();
   if (about) sys.push(`【关于${u}】\n` + about);
   const mem = memLines();
-  if (mem.length) sys.push('【记忆】\n' + mem.map(sub).join('\n'));
+  if (mem.length) sys.push(`【${c}的记忆】\n（「我」= ${c}，「你」= ${u}）\n` + mem.map(sub).join('\n'));
   if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
   if (CHAR?.example) sys.push('【对话示例】\n' + sub(CHAR.example));
   sys.push('【时间】\n' + timeBlock(now));
@@ -271,7 +277,7 @@ function buildPrompt() {
 不要替${u}说话。`);
 
   const stk = STK();
-  if (stk.ta.length) sys.push(`【${c}收藏的表情包】\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
+  if (stk.ta.length) sys.push(`【${c}的表情包】\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
   const fresh = [];
   for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'user'; i--) {
     const q = parseLine(MSGS[i].text);
@@ -285,7 +291,7 @@ function buildPrompt() {
   const lang = (CHAR?.lang || '').trim();
   if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
     (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
-  const hist = MSGS.slice(-Math.max(4, +S.ctx || 40));
+  const hist = MSGS.slice(histStart());
   const stkData = m => {   // 我发的表情：本机存的图才能给模型看，外链只给名字
     if (m.role !== 'user' || m.img) return null;
     const q = parseLine(m.text); if (q.kind !== 'sticker') return null;
@@ -462,11 +468,11 @@ const lastUserId = () => { for (let i = MSGS.length - 1; i >= 0; i--) if (MSGS[i
 const tailAi = () => { const out = []; for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'ai'; i--) out.unshift(MSGS[i]); return out; };
 const saveAlt = () => kvSet('alt', ALT);
 const dropTail = () => { while (MSGS.length && MSGS[MSGS.length - 1].role === 'ai') MSGS.pop(); };
-async function regen() {
+async function regen(skipAsk) {
   if (busy || !CHAR) return;
   const anchor = lastUserId();
   if (!anchor) { toast('还没有可以重说的回复'); return; }
-  if (!confirm('重说最后一次回复？\n旧的会留着，可以用 ‹ › 切回来。')) return;
+  if (skipAsk !== true && !confirm('重说最后一次回复？\n旧的会留着，可以用 ‹ › 切回来。')) return;
   const tail = tailAi();
   if (!ALT || ALT.anchor !== anchor) ALT = { anchor, versions: tail.length ? [tail] : [], cur: 0 };
   else if (tail.length) ALT.versions[ALT.cur] = tail;
@@ -592,7 +598,7 @@ function msgRow(m, p, runEnd, opts = {}) {
     pb.children[1].onclick = () => fire([`[退回 ${p.amount}]`]);
     col.append(pb);
   }
-  if (runEnd && m.ts) { const t = document.createElement('div'); t.className = 'time'; t.textContent = hm(new Date(m.ts)); col.append(t); }
+  if (runEnd && m.ts) { const t = document.createElement('div'); t.className = 'time'; t.textContent = hm(new Date(m.ts)) + (m.edited ? ' · 已编辑' : ''); col.append(t); }
   row.append(col);
   if (m.id && !opts.pending) longPress(b, () => bubbleActions(m, p));
   return row;
@@ -687,11 +693,28 @@ function plainOf(m, p) {
 }
 function bubbleActions(m, p) {
   if (busy) return;
-  openSheet([
+  const me = m.role === 'user';
+  const items = [
     ['引用', () => setQuote(plainOf(m, p))],
     ['复制', () => navigator.clipboard?.writeText(plainOf(m, p)).then(() => toast('已复制'), () => toast('复制不了'))],
-    ['删除', async () => { MSGS = MSGS.filter(x => x.id !== m.id); await saveMsgs(); render(); }, 'danger'],
-  ]);
+  ];
+  if (!m.img || m.text) items.push(['编辑', () => editMsg(m)]);
+  items.push(['删除', async () => {
+    if (!confirm(`删掉这一条${me ? '' : `（${shownName()} 的）`}？\n只删这一个气泡，删掉后 TA 也看不到了，就像没说过。`)) return;
+    MSGS = MSGS.filter(x => x.id !== m.id); await saveMsgs(); render();
+  }, 'danger']);
+  openSheet(items);
+}
+/* 长按 → 编辑：你的和 TA 的都能改；改的是你最后一条、后面有 TA 的回复时，问要不要照新的重说 */
+async function editMsg(m) {
+  const v = prompt(m.role === 'user' ? '改成：' : `把 ${shownName()} 这条改成：`, m.text);
+  if (v === null) return;
+  const t = v.trim();
+  if (!t && !m.img) { toast('不能改成空的，想删就长按选「删除」'); return; }
+  if (t === m.text) return;
+  m.text = t; m.edited = true;
+  await saveMsgs(); render();
+  if (m.role === 'user' && m.id === lastUserId() && tailAi().length && confirm('改好了。要 TA 照新的这句重说吗？\n（旧回复会留着，可以用 ‹ › 切回来）')) regen(true);
 }
 function setQuote(t) {
   quote = t;
@@ -877,7 +900,7 @@ async function checkAway() {
 
 /* ---------- 表情包：我的 / TA 收藏的 ---------- */
 let stkLib = 'mine';
-const taName = () => (CHAR?.name || 'TA') + ' 收藏的';
+const taName = () => (CHAR?.name || 'TA') + ' 的表情包';
 function taLib() {   // 按角色名分开存；旧版的「TA 收藏的」第一次用时归到当前角色
   const s = PREFS.stickers, k = CHAR?.name || '';
   if (!s.byChar[k]) { s.byChar[k] = s.ta.length ? s.ta : []; s.ta = []; }
@@ -904,12 +927,12 @@ function renderStk() {
   const g = $('#stkGrid'); g.innerHTML = '';
   const lib = STK()[stkLib];
   if (!lib.length) {
-    g.innerHTML = `<p class="note">${stkLib === 'mine' ? '还没有表情，用下面的方式导入。' : `${CHAR?.name || 'TA'} 还没收藏表情。你发过的表情，TA 可能会自己收藏、自己起名。`}</p>`;
+    g.innerHTML = `<p class="note">${stkLib === 'mine' ? '还没有表情，用下面的方式导入。' : `${CHAR?.name || 'TA'} 还没有表情。你发过的表情，TA 可能会自己收藏（♡）；也可以在下面专门给 TA 传 TA 性格会发的。`}</p>`;
     return;
   }
   lib.forEach((it, i) => {
     const b = document.createElement('button'); b.className = 'stkItem';
-    const nm = document.createElement('small'); nm.textContent = it.name;
+    const nm = document.createElement('small'); nm.textContent = (stkLib === 'ta' && PREFS.stickers.mine.some(x => x.url === it.url) ? '♡ ' : '') + it.name;
     b.append(stkThumb(it), nm);
     b.onclick = () => openSheet([
       ['改名', async () => {
@@ -942,8 +965,9 @@ async function addStkImages(files) {
 }
 function stickerPicker() {
   const mine = STK().mine;
-  if (!mine.length) { toast('「我的表情包」是空的：⋯ → 表情包 里导入'); return; }
-  openSheet([], '我的表情包');
+  const toLib = () => { stkLib = 'mine'; openPanel('pStk'); };
+  if (!mine.length) { toLib(); toast('「我的表情包」还是空的，先在这里导入'); return; }
+  openSheet([['＋ 添加 / 管理表情包', toLib]], '我的表情包');
   const g = document.createElement('div'); g.className = 'stkPick';
   mine.forEach(it => {
     const b = document.createElement('button'); b.append(stkThumb(it));
@@ -1026,7 +1050,7 @@ function saveSettingsForm() {
   S.away = $('#sAway').checked; S.awayHours = Math.max(0.5, +$('#sAwayH').value || 3);
   S.awayMax = $('#sAwayN').value.trim(); S.awayRule = $('#sAwayRule').value.trim() || DEFAULTS.awayRule;
   if (!$('#sVoice').disabled) S.voice = $('#sVoice').value;
-  S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 40); S.stream = $('#sStream').checked;
+  S.temp = +$('#sTemp').value; S.ctx = Math.max(4, +$('#sCtx').value || 80); S.stream = $('#sStream').checked;
   const demo = $('#sDemo').checked;
   // 第一次填上钥匙、又没手动动过开关 → 保持「自动」，于是试玩自动关掉
   S.demo = (!hadKey && S.key && wasAuto && demo) ? null : demo;
@@ -1131,8 +1155,8 @@ let memDraft = null;   // { text, ids }：整理出来、还没换上的
 function fillMem() {
   $('#mText').value = PREFS.memory;
   const old = oldUnsummarized().length, done = MSGS.filter(m => m.sum).length;
-  $('#mInfo').textContent = `已整理 ${done} 条 · 还没整理的旧聊天 ${old} 条（最近 ${Math.max(4, +S.ctx || 40)} 条本来就会带上，不用整理）。` +
-    `「整理记忆」一次最多带 ${MEM_BATCH} 条，${isDemo() ? '现在是试玩，不联网' : '会花 token'}。`;
+  $('#mInfo').textContent = `已整理 ${done} 条 · 还没整理的旧聊天 ${old} 条（最近的 ${MSGS.length - histStart()} 条本来就会完整带上，不用整理）。` +
+    `「整理记忆」只会写出新的几条、接在现有记忆后面，不会改动或删掉上面已有的；一次最多带 ${MEM_BATCH} 条，${isDemo() ? '现在是试玩，不联网' : '会花 token'}。`;
   $('#mPrevBox').hidden = !memDraft;
   if (memDraft) $('#mPrev').value = memDraft.text;
 }
@@ -1144,11 +1168,14 @@ async function summarize() {
   const old = oldUnsummarized().slice(0, MEM_BATCH);
   if (!old.length) { toast('没有要整理的旧聊天'); return; }
   const c = charName(), u = userName();
-  const day = m => { const d = new Date(m.ts); return `${d.getMonth() + 1}/${d.getDate()} ${hm(d)}`; };
+  const day = m => { const d = new Date(m.ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)}`; };
   const log = old.map(m => `[${day(m)}] ${m.role === 'user' ? u : c}：${m.img ? '[图片] ' : ''}${m.text}`).join('\n');
   const cur = $('#mText').value.trim() || '（还没有）';
+  const today = fmtFull(new Date());
   const messages = [
-    { role: 'system', content: `你在帮「${c}」整理和${u}之间的长期记忆。读【现有记忆】和一段【较早的聊天】，输出更新后的完整记忆清单：一条一行，不加编号或符号；保留仍然有效的旧条目，合并重复，补上新的重要事实（${u}的喜好、经历、约定、两人关系的变化、重要日期），尽量写上日期；不记闲聊细节；不超过 60 行。只输出清单本身。` },
+    { role: 'system', content: `你在帮「${c}」记下和${u}之间的长期记忆。今天是 ${today}；聊天记录里每条前面写着完整的年月日，写日期时照抄记录里的年份，不要自己猜。
+读【现有记忆】和一段【较早的聊天】，只写出现有记忆里还没有的、新的重要事实（${u}的喜好、经历、约定、两人关系的变化、重要日期），不要重复、不要改写已有的条目。
+用${c}的视角写：「我」= ${c}，「你」= ${u}，例如「你一开始并没有认出我是现役爱豆」。一条一行，不加编号或符号；不记闲聊细节；没有新东西就只输出「（无）」。只输出新条目本身。` },
     { role: 'user', content: `【现有记忆】\n${cur}\n\n【较早的聊天（${old.length} 条）】\n${log}` },
   ];
   busy = true; setBusy();
@@ -1157,10 +1184,10 @@ async function summarize() {
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 600));
-      text = [...cur === '（还没有）' ? [] : cur.split('\n'), `（试玩）整理了 ${old.length} 条旧聊天：${day(old[0])} 到 ${day(old[old.length - 1])}`].join('\n');
+      text = `（试玩）整理了 ${old.length} 条旧聊天：${day(old[0])} 到 ${day(old[old.length - 1])}`;
     } else text = await callApi(messages, () => {}, false);
     text = text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')
-      .map(s => s.replace(/^\s*(?:[-*•·]|\d+[.、)）])\s*/, '').trim()).filter(Boolean).join('\n');
+      .map(s => s.replace(/^\s*(?:[-*•·]|\d+[.、)）])\s*/, '').trim()).filter(s => s && !/^[（(]无[）)]$/.test(s)).join('\n');
     memDraft = { text, ids: old.map(m => m.id) };
     fillMem(); $('#mPrevBox').scrollIntoView({ behavior: 'smooth' });
   } catch (e) { toast('整理失败：' + e.message, 4000); }
@@ -1168,11 +1195,13 @@ async function summarize() {
 }
 async function acceptMem() {
   if (!memDraft) return;
-  PREFS.memory = $('#mPrev').value.trim();
+  const add = $('#mPrev').value.trim();
+  const base = $('#mText').value.trim();
+  PREFS.memory = [base, add].filter(Boolean).join('\n');   // 接在后面，不覆盖
   const ids = new Set(memDraft.ids);
   MSGS.forEach(m => { if (ids.has(m.id)) m.sum = true; });
   memDraft = null;
-  await savePrefs(); await saveMsgs(); fillMem(); header(); toast('记忆已换上');
+  await savePrefs(); await saveMsgs(); fillMem(); header(); toast(add ? '已接在记忆后面' : '没有新条目，这段算整理过了');
 }
 async function saveCharForm() {
   const name = $('#cName').value.trim();
@@ -1326,7 +1355,8 @@ async function exportAll() {
   const file = new File([backupJson()], name, { type: 'application/json' });
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
   if (ios && navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    // 不带 title：iOS 存到「文件」时会把 title 另存成一个「文本.txt」
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file); a.download = name; a.click();

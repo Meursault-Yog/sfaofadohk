@@ -50,7 +50,7 @@
         <button id="tStk"><span>😀</span>表情</button>
         <button id="bRegen"><span>↻</span>重说</button>
       </div>
-      <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 删除</div>
+      <div class="hint">回车 = 先排进待发 · ↑ = 一起发出去 · 长按气泡：引用 / 复制 / 编辑 / 删除</div>
     </div>
     <div class="inrow">
       <button class="icon" id="tVoice" aria-label="语音条" title="语音条">🎙</button>
@@ -99,7 +99,7 @@
     <label>朗读声音<small>🔊 用的声音</small><select id="sVoice"></select></label>
     <button id="sVoiceTry">试听</button>
     <label>温度 <output id="sTempOut"></output><input id="sTemp" type="range" min="0" max="2" step="0.05"></label>
-    <label>带进提示词的消息条数<input id="sCtx" type="number" min="4" max="400" step="1"></label>
+    <label>带进提示词的消息条数<small>至少这么多，会往前补齐到你一段话的开头；越多越记得住，也越花 token</small><input id="sCtx" type="number" min="4" max="400" step="1"></label>
     <label class="row switch"><span>告诉 TA 隔了多久<small>关掉后只写现在的时间，不写「距离上一条过了多久」</small></span><input type="checkbox" id="sGap"></label>
     <h4 class="sec">回来时 TA 先说话</h4>
     <label class="row switch"><span>回来时 TA 先说话<small>打开后，你隔久了再打开会自动花一点 token</small></span><input type="checkbox" id="sAway"></label>
@@ -187,14 +187,14 @@
 <section class="panel" id="pMem" hidden>
   <div class="ph"><button class="back">‹ 返回</button><b>记忆</b><button id="mSave" class="ok">保存</button></div>
   <div class="pb">
-    <p class="note">长期记忆，一条一行，可以自己写。每次聊天都放进提示词【记忆】。</p>
+    <p class="note">TA 的长期记忆，一条一行，可以自己写。每次聊天都放进提示词【TA 的记忆】，用 TA 的视角写更省字：「我」= TA，「你」= 你。</p>
     <textarea id="mText" rows="10"></textarea>
     <p class="note" id="mInfo"></p>
     <button id="mSum">整理记忆</button>
     <div id="mPrevBox" hidden>
-      <p class="note">预览：整理后的记忆（可以先改）。点「换上」才会替换上面那张。</p>
+      <p class="note">预览：这次整理出的<b>新</b>条目（可以先改）。点「加到后面」才会接在上面那张的末尾，已有的不动。</p>
       <textarea id="mPrev" rows="10"></textarea>
-      <div class="two"><button id="mDrop">不要</button><button id="mAccept">换上</button></div>
+      <div class="two"><button id="mDrop">不要</button><button id="mAccept">加到后面</button></div>
     </div>
   </div>
 </section>
@@ -221,7 +221,7 @@
 <section class="panel" id="pStk" hidden>
   <div class="ph"><button class="back">‹ 返回</button><b>表情包</b><span></span></div>
   <div class="pb">
-    <div class="seg"><button data-lib="mine" class="on">我的表情包</button><button data-lib="ta">TA 收藏的</button></div>
+    <div class="seg"><button data-lib="mine" class="on">我的表情包</button><button data-lib="ta">TA 的表情包</button></div>
     <div id="stkGrid"></div>
     <h4 class="sec">导入到上面这个库</h4>
     <textarea id="stkPaste" rows="4" placeholder="一行一个：![名字](图片链接)"></textarea>
