@@ -135,7 +135,7 @@ function charClock(now) {
   } catch { return null; }
 }
 const charName = () => CHAR?.name || '角色';
-const userName = () => CHAR?.user || PREFS.about?.name || '我';
+const userName = () => (PREFS.about?.name || '').trim() || '我';
 const albumFind = name => (PREFS.album || []).find(a => a.name === name);
 const memLines = () => (PREFS.memory || '').split('\n').map(s => s.trim()).filter(Boolean);
 function tzOk(z) { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; } }
@@ -337,8 +337,18 @@ async function genMoment() {
   } catch (e) { toast('刷动态失败：' + e.message, 4000); }
   finally { busy = false; setBusy(); renderSpace(); }
 }
-const DEFAULT_SCH_RULE = '每天安排 1-3 个工作/固定行程和 0-1 个个人行程（如健身、看电影、打游戏、休息等），标注周几、具体时间、名称、地点，符合作息与性格。工作行程一般要完成（特殊性格可摆烂或请假），和朋友有约一般会赴约，独处个人行程可选择性完成。';
+const DEFAULT_SCH_RULE = '每天安排 1-3 个工作行程和 0-1 个个人行程（如健身、看电影、打游戏、休息等），标注具体时间段、名称、地点，符合作息与性格。工作行程一般要完成（特殊性格可摆烂或请假），和朋友有约一般会赴约，独处个人行程可选择性完成。';
 let calYear = new Date().getFullYear(), calMonth = new Date().getMonth(), calSel = ymdKey(new Date());
+/* 把一天的日程文本拆成多条，识别 [工作 …] / [个人 …] */
+function parseSchItems(raw) {
+  return String(raw || '').split(/\n+|[；;]/).map(s => s.trim()).filter(Boolean).map(s => {
+    let m = s.match(/^\[?(工作|经纪人|官方|行程|演出|营业)(?:\]|[\s:：]+)([\s\S]+)$/);
+    if (m) return { type: 'w', text: m[2].replace(/\]$/, '').trim() };
+    m = s.match(/^\[?(个人|私人|自己|休假|生活)(?:\]|[\s:：]+)([\s\S]+)$/);
+    if (m) return { type: 'p', text: m[2].replace(/\]$/, '').trim() };
+    return { type: '', text: s };
+  });
+}
 function renderSchedule() {
   const box = $('#spSchedule'); box.innerHTML = '';
   const sch = CHAR.schedule || {};
@@ -364,7 +374,7 @@ function renderSchedule() {
   nav.children[3].onclick = () => { const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); calSel = todayKey; renderSchedule(); };
   box.append(nav);
 
-  // 星期头 + 月历格
+  // 星期头 + 月历格（蓝点=工作，紫点=个人）
   const grid = document.createElement('div'); grid.className = 'calGrid';
   for (const w of WEEK) { const h = document.createElement('span'); h.className = 'calWk'; h.textContent = w; grid.append(h); }
   const firstDow = new Date(calYear, calMonth, 1).getDay();
@@ -372,23 +382,42 @@ function renderSchedule() {
   for (let i = 0; i < firstDow; i++) grid.append(document.createElement('span'));
   for (let day = 1; day <= daysInMon; day++) {
     const k = `${calYear}-${pad(calMonth + 1)}-${pad(day)}`;
+    const items = parseSchItems(sch[k]);
+    const hasW = items.some(x => x.type === 'w' || x.type === '');
+    const hasP = items.some(x => x.type === 'p');
     const btn = document.createElement('button');
-    btn.className = 'calDay' + (k === todayKey ? ' today' : '') + (k === calSel ? ' sel' : '') + ((sch[k] || '').trim() ? ' has' : '');
+    btn.className = 'calDay' + (k === todayKey ? ' today' : '') + (k === calSel ? ' sel' : '');
     btn.textContent = day;
+    if (hasW || hasP) {
+      const ds = document.createElement('span'); ds.className = 'calDots';
+      if (hasW) ds.append(Object.assign(document.createElement('i'), { className: 'w' }));
+      if (hasP) ds.append(Object.assign(document.createElement('i'), { className: 'p' }));
+      btn.append(ds);
+    }
     btn.onclick = () => { calSel = k; renderSchedule(); };
     grid.append(btn);
   }
   box.append(grid);
 
-  // 选中那天的详情卡
+  // 选中那天的详情卡（一行一条 + 彩色标签）
   const [sy, sm, sd] = calSel.split('-').map(Number);
   const sDate = new Date(sy, sm - 1, sd);
   const val = (sch[calSel] || '').trim();
+  const items = parseSchItems(val);
   const card = document.createElement('div'); card.className = 'calDetail';
-  card.innerHTML = `<div class="calDH"><b>${sm}月${sd}日 星期${WEEK[sDate.getDay()]}${calSel === todayKey ? ' · 今天' : ''}</b><button class="ok">${val ? '编辑' : '＋ 添加'}</button></div>` +
-    `<div class="schVal${val ? '' : ' empty'}">${esc(val || '这天还没有写日程')}</div>`;
+  card.innerHTML = `<div class="calDH"><b>${sm}月${sd}日 星期${WEEK[sDate.getDay()]}${calSel === todayKey ? ' · 今天' : ''}</b><button class="ok">${val ? '编辑' : '＋ 添加'}</button></div>`;
+  if (!items.length) {
+    card.insertAdjacentHTML('beforeend', '<div class="schVal empty">这天还没有写日程（蓝点=工作，紫点=个人）</div>');
+  } else {
+    for (const it of items) {
+      const row = document.createElement('div'); row.className = 'schItem';
+      const tag = it.type === 'w' ? '<span class="schTag w">工作</span>' : it.type === 'p' ? '<span class="schTag p">个人</span>' : '';
+      row.innerHTML = `${tag}<span>${esc(it.text)}</span>`;
+      card.append(row);
+    }
+  }
   card.querySelector('button').onclick = async () => {
-    const v = prompt(`${sm}月${sd}日（星期${WEEK[sDate.getDay()]}）的安排（清空 = 删除）`, val);
+    const v = prompt(`${sm}月${sd}日（星期${WEEK[sDate.getDay()]}）的安排（一行一条，可用 [工作 ...] 或 [个人 ...]；清空 = 删除）`, val);
     if (v === null) return;
     CHAR.schedule ||= {};
     if (v.trim()) CHAR.schedule[calSel] = v.trim(); else delete CHAR.schedule[calSel];
@@ -396,26 +425,52 @@ function renderSchedule() {
   };
   box.append(card);
 }
-async function genSchedule() {
+async function genSchedule(startDate) {
   if (busy || !CHAR) return;
+  const now = new Date();
+  if (!startDate) {
+    const sch = CHAR.schedule || {};
+    const hasCur = Array.from({ length: 7 }, (_, i) => ymdKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i))).some(k => (sch[k] || '').trim());
+    if (hasCur) {
+      // 找最后一天有日程的下一天，接着往后写
+      const future = Object.keys(sch).filter(k => (sch[k] || '').trim() && k >= ymdKey(now)).sort();
+      const lastK = future[future.length - 1];
+      const [ly, lm, ld] = lastK.split('-').map(Number);
+      const nextStart = new Date(ly, lm - 1, ld + 1);
+      openSheet([
+        [`接着往后写 7 天（${nextStart.getMonth() + 1}/${nextStart.getDate()} 起，不覆盖已有）`, () => genSchedule(nextStart)],
+        [`重写今天起这 7 天（会覆盖这周已有日程）`, () => genSchedule(new Date(now.getFullYear(), now.getMonth(), now.getDate()))],
+      ], '这周已经有日程了');
+      return;
+    }
+    startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
   busy = true; setBusy(); renderSpace();
   try {
-    const now = new Date(), c = charName();
+    const c = charName();
     const days = [];
     for (let off = 0; off < 7; off++) {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+      const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + off);
       days.push(`${ymdKey(d)}（星期${WEEK[d.getDay()]}）`);
     }
     const rule = sub((CHAR.schRule || '').trim() || DEFAULT_SCH_RULE);
     const messages = [
-      { role: 'system', content: `你是「${c}」。根据你的人设、职业和作息习惯，写出接下来 7 天的日程安排。\n日程规则：${rule}\n严格按以下格式输出 7 行（每天一行，当天多个行程用「；」隔开），不要多余说明：\nYYYY-MM-DD | 当天安排` },
+      { role: 'system', content: `你是「${c}」。根据你的人设、职业和作息习惯，写出接下来 7 天的日程安排。\n日程规则：${rule}\n严格按以下格式输出 7 行（每天一行，当天多个行程用「；」隔开，每条用 [工作 时间段 名称 地点] 或 [个人 时间段 名称 地点] 标明分类），不要多余说明：\nYYYY-MM-DD | [工作 13:00-15:00 名称 地点]；[个人 21:00-22:30 名称 地点]` },
       { role: 'user', content: `【${c}的设定】\n${sub(CHAR.persona || '普通人')}\n\n【需要安排的 7 天】\n${days.join('\n')}` },
     ];
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 600));
-      const samples = ['上午练习室排练，晚上录新歌，凌晨才睡', '拍杂志画报，下午和队友吃饭', '休假一天，睡到中午，晚上去咖啡馆', '电台录制，晚上直播营业', '声乐课 + 健身，早点休息', '打歌舞台彩排，深夜收工', '签售会，结束后回宿舍发呆'];
-      text = days.map((ds, i) => `${ds.slice(0, 10)} | （试玩）${samples[i]}`).join('\n');
+      const samples = [
+        '[工作 13:00-15:30 杂志拍摄 圣水洞摄影棚]；[工作 17:00-20:30 舞蹈练习 NOCTURNE练习室]；[个人 22:30-23:30 健身 汉南洞公寓健身房]',
+        '[工作 10:00-14:00 画报拍摄 江南区]；[个人 19:00-21:00 看电影 宿舍]',
+        '[个人 14:00-16:00 咖啡馆发呆 延南洞]；[个人 21:00-23:00 打游戏 宿舍]',
+        '[工作 15:00-17:00 电台访问 SBS]；[工作 20:00-21:30 线上直播 公司]',
+        '[工作 11:00-13:00 声乐训练 公司]；[个人 18:00-19:30 健身 健身房]',
+        '[工作 08:00-18:00 打歌节目事前录制与生放送 电视台]',
+        '[工作 14:00-17:00 粉丝签售会 龙山区]；[个人 21:00-22:00 散步 汉江边]',
+      ];
+      text = days.map((ds, i) => `${ds.slice(0, 10)} | ${samples[i]}`).join('\n');
     } else text = await callApi(messages, () => {}, false);
     CHAR.schedule ||= {};
     let n = 0;
@@ -442,7 +497,9 @@ function renderSpaceMedia() {
 
 /* ---------- 提示词 ---------- */
 function sub(s) {
-  return (s || '').replace(/\{\{char\}\}|<BOT>/gi, charName()).replace(/\{\{user\}\}|<USER>/gi, userName());
+  return (s || '')
+    .replace(/(?<![A-Za-z])(?:\{\{char\}\}|<BOT>|char)(?![A-Za-z])/gi, charName())
+    .replace(/(?<![A-Za-z])(?:\{\{user\}\}|<USER>|user)(?![A-Za-z])/gi, userName());
 }
 function worldHits() {
   const scan = MSGS.slice(-4).map(m => m.text).join('\n');
@@ -626,7 +683,9 @@ function buildPrompt() {
   if (CHAR?.persona) sys.push('【' + c + '的设定】\n' + sub(CHAR.persona));
   if (CHAR?.scenario) sys.push('【场景】\n' + sub(CHAR.scenario));
   const about = sub(PREFS.about?.persona || '').trim();
-  if (about) sys.push(`【关于${u}】\n` + about);
+  const callPref = (CHAR?.user || '').trim();
+  const aboutFull = [about, callPref && callPref !== u ? `${u}偏好被${c}称呼为「${callPref}」` : ''].filter(Boolean).join('\n');
+  if (aboutFull) sys.push(`【关于${u}】\n` + aboutFull);
   const mem = memLines();
   if (mem.length) sys.push(`【${c}的记忆】\n（「我」= ${c}，「你」= ${u}）\n` + mem.map(sub).join('\n'));
   if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
@@ -1427,9 +1486,17 @@ async function checkAway() {
 /* ---------- 表情包：我的 / TA 收藏的 ---------- */
 let stkLib = 'mine';
 const taName = () => (CHAR?.name || 'TA') + ' 的表情包';
-function taLib() {   // 按角色名分开存；旧版的「TA 收藏的」第一次用时归到当前角色
+function taLib() {   // 按角色名分开存；旧版或改名后留下的收藏自动找回
   const s = PREFS.stickers, k = CHAR?.name || '';
-  if (!s.byChar[k]) { s.byChar[k] = s.ta.length ? s.ta : []; s.ta = []; }
+  if (!s.byChar[k] || !s.byChar[k].length) {
+    if (s.ta.length) { s.byChar[k] = s.ta; s.ta = []; savePrefs(); }
+    else if (k) {
+      const keys = Object.keys(s.byChar).filter(x => x !== k && Array.isArray(s.byChar[x]) && s.byChar[x].length);
+      const match = keys.find(x => x.includes(k) || k.includes(x)) || (keys.length === 1 ? keys[0] : null);
+      if (match) { s.byChar[k] = s.byChar[match]; delete s.byChar[match]; savePrefs(); }
+    }
+    s.byChar[k] ||= [];
+  }
   return s.byChar[k];
 }
 const STK = () => ({ mine: PREFS.stickers.mine, ta: taLib() });
@@ -1492,8 +1559,12 @@ async function addStkImages(files) {
 function stickerPicker() {
   const mine = STK().mine;
   const toLib = () => { stkLib = 'mine'; openPanel('pStk'); };
-  if (!mine.length) { toLib(); toast('「我的表情包」还是空的，先在这里导入'); return; }
-  openSheet([['＋ 添加 / 管理表情包', toLib]], '我的表情包');
+  const addFromAlbum = () => { stkLib = 'mine'; $('#stkImg').click(); };
+  if (!mine.length) {
+    openSheet([['＋ 从相册上传表情', addFromAlbum], ['去表情包页导入 / 管理', toLib]], '我的表情包（空）');
+    return;
+  }
+  openSheet([['＋ 从相册上传表情', addFromAlbum], ['管理表情包 ›', toLib]], '我的表情包');
   const g = document.createElement('div'); g.className = 'stkPick';
   mine.forEach(it => {
     const b = document.createElement('button'); b.append(stkThumb(it));
@@ -1605,7 +1676,7 @@ function fillChar(c) {
   $('#cTip').value = c.tip ?? defaultTip(c);
   $('#cAltTip').value = c.altTip ?? ALT_TIP;
   $('#cPlace').value = c.place || ''; $('#cSig').value = c.sig || ''; $('#cTags').value = c.tags || '';
-  $('#cUser').placeholder = '空着 = 用「关于我」的名字：' + (PREFS.about?.name || '我');
+  $('#cUser').placeholder = '可空（不影响「关于我」里的名字：' + userName() + '）';
   updateBookBtn();
 }
 
@@ -1748,10 +1819,16 @@ async function saveCharForm() {
     try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { toast('时区认不出：' + tz); return; }
   }
   const isNew = !CHAR;
-  const sameChar = !isNew && name === CHAR.name;
+  const oldName = CHAR?.name || '';
+  const sameChar = !isNew && name === oldName;
   let cleared = false;
   if (!isNew && !sameChar && MSGS.length &&
-      confirm(`换成了「${name}」。清空和「${CHAR.name}」的旧聊天，从开场白重新开始？\n（想留着就点取消；建议先备份）`)) { MSGS = []; cleared = true; }
+      confirm(`换成了「${name}」。清空和「${oldName}」的旧聊天，从开场白重新开始？\n（想留着就点取消；建议先备份）`)) { MSGS = []; cleared = true; }
+  if (!isNew && !sameChar && !cleared && PREFS.stickers?.byChar?.[oldName]?.length) {
+    PREFS.stickers.byChar[name] = [...(PREFS.stickers.byChar[name] || []), ...PREFS.stickers.byChar[oldName]];
+    delete PREFS.stickers.byChar[oldName];
+    await savePrefs();
+  }
   const keepAlt = (!isNew && !cleared) ? { posts: CHAR.posts, altName: CHAR.altName, altHandle: CHAR.altHandle, altBio: CHAR.altBio, altAva: CHAR.altAva, altSeen: CHAR.altSeen,
     moments: CHAR.moments, momentsSeen: CHAR.momentsSeen, schedule: CHAR.schedule, schRule: CHAR.schRule } : {};
   CHAR = {
@@ -1926,6 +2003,36 @@ function pick(input, fn) {
   };
   return () => input.click();
 }
+async function pickModel(forImg) {
+  const base = ((forImg && $('#sImgBase').value.trim()) || $('#sBase').value.trim()).replace(/\/+$/, '');
+  const key = (forImg && $('#sImgKey').value.trim()) || $('#sKey').value.trim();
+  if (!base || !key) { toast('先填好 API 地址和 API Key'); return; }
+  const btn = $(forImg ? '#sImgModelPick' : '#sModelPick');
+  btn.disabled = true; btn.textContent = '获取中…';
+  try {
+    let ids = [];
+    if (/generativelanguage\.googleapis\.com/i.test(base)) {
+      const root = base.replace(/\/openai.*$/i, '').replace(/\/models.*$/i, '');
+      const r = await fetch(`${root}/models?key=${encodeURIComponent(key)}`);
+      if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 120));
+      const j = await r.json();
+      ids = (j.models || []).map(m => String(m.name || '').replace(/^models\//, '')).filter(Boolean);
+    } else {
+      const url = base.replace(/\/chat\/completions$/, '') + '/models';
+      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key } });
+      if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 120));
+      const j = await r.json();
+      ids = (j.data || j.models || []).map(m => typeof m === 'string' ? m : (m.id || m.name || '')).filter(Boolean);
+    }
+    ids = [...new Set(ids)].sort();
+    if (forImg) ids.sort((a, b) => (/image|imagen|dall|flux|midjourney/i.test(b) ? 1 : 0) - (/image|imagen|dall|flux|midjourney/i.test(a) ? 1 : 0));
+    if (!ids.length) { toast('这个地址没返回模型列表'); return; }
+    const target = $(forImg ? '#sImgModel' : '#sModel');
+    openSheet(ids.slice(0, 80).map(id => [id, () => { target.value = id; toast('已选 ' + id); }]),
+      forImg ? `选画图模型（共 ${ids.length} 个）` : `选聊天模型（共 ${ids.length} 个）`);
+  } catch (e) { toast('拉取模型失败：' + e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = '选模型'; }
+}
 function bind() {
   $('#bSend').onclick = () => fire();
   $('#bRegen').onclick = regen;
@@ -2001,6 +2108,8 @@ function bind() {
   $('#viewer').onclick = () => $('#viewer').hidden = true;
   document.querySelectorAll('.panel .back').forEach(b => b.onclick = closePanels);
   $('#sTemp').oninput = e => $('#sTempOut').textContent = e.target.value;
+  $('#sModelPick').onclick = () => pickModel(false);
+  $('#sImgModelPick').onclick = () => pickModel(true);
   $('#sSave').onclick = saveSettingsForm;
   $('#cSave').onclick = saveCharForm;
   $('#cImport').onclick = pick($('#cFile'), importCard);

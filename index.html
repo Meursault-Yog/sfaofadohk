@@ -95,7 +95,7 @@
     <label>API 地址<small>OpenAI 兼容，填到 /v1 为止</small><input id="sBase" type="url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
     <label>API Key<input id="sKey" type="password" autocomplete="off" placeholder="sk-…"></label>
     <p class="note">🔒 钥匙只存在这台手机里，只发给你上面填的地址。</p>
-    <label>模型名<input id="sModel" autocomplete="off" placeholder="例如 gpt-4o-mini"></label>
+    <label>模型名<div class="inbtn"><input id="sModel" autocomplete="off" placeholder="例如 gpt-4o-mini"><button type="button" id="sModelPick">选模型</button></div></label>
     <label class="row switch"><span>模型能看图<small>关着时图片只发「[图片]」两个字</small></span><input type="checkbox" id="sVision"></label>
     <label>朗读声音<small>🔊 用的声音</small><select id="sVoice"></select></label>
     <button id="sVoiceTry">试听</button>
@@ -110,7 +110,7 @@
     <h4 class="sec">回复方式</h4>
     <label>【回复方式】提示词<small>可用 {{char}} {{user}}；清空 = 恢复默认</small><textarea id="sReplyRule" rows="6"></textarea></label>
     <h4 class="sec">画图（冲洗照片）</h4>
-    <label>画图模型<small>如 gemini-2.5-flash-image；空着 = 不启用</small><input id="sImgModel" autocomplete="off" placeholder="例如 gemini-2.5-flash-image"></label>
+    <label>画图模型<small>如 gemini-2.5-flash-image；空着 = 不启用</small><div class="inbtn"><input id="sImgModel" autocomplete="off" placeholder="例如 gemini-2.5-flash-image"><button type="button" id="sImgModelPick">选模型</button></div></label>
     <label>画图 API 地址<small>空着 = 用上面的 API 地址（支持 Google 官方和中转）</small><input id="sImgBase" type="url" autocomplete="off" placeholder="留空即复用上面的地址"></label>
     <label>画图 API Key<small>空着 = 用上面的 API Key</small><input id="sImgKey" type="password" autocomplete="off" placeholder="留空即复用上面的 Key"></label>
     <label>画图风格 / 防翻车<small>每次冲洗自动带上；清空 = 恢复默认</small><textarea id="sImgStyle" rows="2"></textarea></label>
@@ -149,7 +149,7 @@
     <label class="row switch"><span>附中文翻译<small>平时只显示原文，点气泡看翻译</small></span><input type="checkbox" id="cTrans"></label>
     <label>每轮小提醒<small>发送时加在你最后一条消息前；清空 = 不加；可用 {{char}} {{user}}</small><textarea id="cTip" rows="2"></textarea></label>
     <label>小号提醒<small>每次回复时顺带提醒 TA 要不要在马甲小号发帖；清空 = 不发；可用 {{char}} {{user}}</small><textarea id="cAltTip" rows="3"></textarea></label>
-    <label>你的名字<small>TA 怎么称呼你</small><input id="cUser" autocomplete="off"></label>
+    <label>TA 怎么称呼你<small>可空；只告诉 TA 你的偏好称呼，不会改掉「关于我」里的 {{user}}</small><input id="cUser" autocomplete="off" placeholder="可空"></label>
     <label>TA 的时区 / 时差<small>如 Asia/Tokyo，或 +3（比你快 3 小时）；空着=同一时区</small><input id="cTz" autocomplete="off"></label>
     <button id="cBook">📖 世界书</button>
     <button id="cClear" class="danger">清空聊天记录</button>

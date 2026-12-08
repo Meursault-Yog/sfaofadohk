@@ -369,6 +369,19 @@ input, textarea { font: inherit; color: inherit; }
 .calDay.sel { background: var(--accent); color: #fff; font-weight: 600; }
 .calDay.has::after { content: ''; position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .calDay.sel.has::after { background: #fff; }
+.calDots { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); display: flex; gap: 3px; }
+.calDots i { display: block; width: 5px; height: 5px; border-radius: 50%; }
+.calDots i.w { background: #0a84ff; }
+.calDots i.p { background: #af52de; }
+.calDay.sel .calDots i { background: #fff; opacity: .9; }
 .calDetail { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--card); }
 .calDH { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
 .calDH .ok { color: var(--accent); font-size: 13px; font-weight: 600; }
+.schItem { display: flex; align-items: flex-start; gap: 7px; padding: 5px 0; font-size: 14px; line-height: 1.45; border-bottom: .5px solid var(--line); }
+.schItem:last-child { border-bottom: 0; }
+.schTag { flex: none; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; margin-top: 2px; }
+.schTag.w { background: rgba(10,132,255,.16); color: #0a84ff; }
+.schTag.p { background: rgba(175,82,222,.16); color: #af52de; }
+.inbtn { display: flex; gap: 6px; align-items: stretch; margin-top: 4px; }
+.inbtn input { margin-top: 0 !important; flex: 1; min-width: 0; }
+.inbtn button { flex: none; padding: 0 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
