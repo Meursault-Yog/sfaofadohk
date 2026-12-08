@@ -377,6 +377,9 @@ input, textarea { font: inherit; color: inherit; }
 .calDetail { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--card); }
 .calDH { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
 .calDH .ok { color: var(--accent); font-size: 13px; font-weight: 600; }
+.calActs { display: flex; gap: 12px; }
+.calEditBox { display: block; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 14px; line-height: 1.5; }
+.calSaveBtn { background: var(--accent) !important; color: #fff !important; font-weight: 600; }
 .schItem { display: flex; align-items: flex-start; gap: 7px; padding: 5px 0; font-size: 14px; line-height: 1.45; border-bottom: .5px solid var(--line); }
 .schItem:last-child { border-bottom: 0; }
 .schTag { flex: none; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; margin-top: 2px; }

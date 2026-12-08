@@ -244,7 +244,7 @@ function scheduleReminder(now) {
     const val = (sch[ymdKey(d)] || '').trim();
     if (val) lines.push(`${lb}（${d.getMonth() + 1}/${d.getDate()} 星期${WEEK[d.getDay()]}）：${val}`);
   }
-  return lines.join('\n');
+  return lines.join('\n\n');
 }
 function renderSpace() {
   if (!CHAR) { $('#spMoments').innerHTML = '<p class="note">还没有角色。</p>'; return; }
@@ -268,9 +268,19 @@ function renderSpace() {
 }
 function renderMoments() {
   const box = $('#spMoments'); box.innerHTML = '';
+  const det = document.createElement('details'); det.className = 'schRuleBox';
+  det.innerHTML = `<summary>⚙︎ 私人动态规则（点「✨ 刷动态」时发给 AI，可自己改）</summary><textarea rows="4"></textarea><p class="note">改完点外面自动保存；清空 = 恢复默认。支持 char / user。</p>`;
+  const ta = det.querySelector('textarea');
+  ta.value = (CHAR.momRule || '').trim() || DEFAULT_MOM_RULE;
+  ta.onchange = async () => {
+    const v = ta.value.trim();
+    CHAR.momRule = (!v || v === DEFAULT_MOM_RULE) ? '' : v;
+    await saveChar(); toast('私人动态规则已保存');
+  };
+  box.append(det);
   const ms = CHAR?.moments || [];
   if (!ms.length) {
-    box.innerHTML = '<p class="note" style="text-align:center;margin:28px 0">还没有私人号朋友圈。<br>点右上「✨ 刷动态」看看 TA 最近想发什么，或者聊着聊着 TA 也会自己发。</p>';
+    box.insertAdjacentHTML('beforeend', '<p class="note" style="text-align:center;margin:28px 0">还没有私人动态。<br>点右上「✨ 刷动态」看看 TA 发了什么，或者聊着聊着 TA 也会自己发。</p>');
     return;
   }
   for (const item of [...ms].reverse()) {
@@ -283,7 +293,7 @@ function renderMoments() {
     row.innerHTML = `<b>${esc(shownName())}</b>${tag}<span>· ${esc(fmtPostTime(item.ts))}</span><button class="altMore" aria-label="更多">⋯</button>`;
     row.querySelector('.altMore').onclick = () => openSheet([
       ['编辑', async () => {
-        const v = prompt('修改这条朋友圈：', item.text);
+        const v = prompt('修改这条私人动态：', item.text);
         if (v === null) return;
         item.text = v.trim(); await saveChar(); renderMoments();
       }],
@@ -292,11 +302,11 @@ function renderMoments() {
         await saveChar(); renderMoments();
       }],
       ['删除', async () => {
-        if (!confirm('删除这条私人号朋友圈？')) return;
+        if (!confirm('删除这条私人动态？')) return;
         CHAR.moments = (CHAR.moments || []).filter(x => x.id !== item.id);
         await saveChar(); renderMoments();
       }, 'danger'],
-    ], '私人号朋友圈');
+    ], '私人动态');
     const txt = document.createElement('div'); txt.className = 'altTxt' + (p.tr ? ' has-tr' : '');
     txt.innerHTML = esc(p.tr ? p.text : item.text) + (p.tr ? `<div class="reveal tr"><span>${esc(p.tr)}</span>${canSpeak() ? '<button class="say" aria-label="读出来">🔊</button>' : ''}</div>` : '');
     if (p.tr) txt.onclick = e => {
@@ -317,14 +327,15 @@ async function genMoment() {
   if (busy || !CHAR) return;
   busy = true; setBusy(); renderSpace();
   try {
-    const p = buildPrompt(), c = charName(), u = userName();
-    p.messages[0].content += `\n\n【发一条私人号朋友圈】\n现在请${c}在自己的私人号朋友圈（微信朋友圈 / Ins 挚友风格，和公开的 forum 小号不同，这是私人号，${u}能看到）发一条最新动态。` +
-      `可以按此刻心情与和${u}最近的聊天写日常、暗戳戳撒娇或抱怨。只输出一行：[朋友圈 仅两人可见 正文] 或 [朋友圈 挚友可见 正文] 或 [朋友圈 正文]` +
-      `${(PREFS.album || []).length ? '（想配相册里的图可在行末写 [照片 名字]）' : ''}。`;
+    const p = buildPrompt();
+    const rule = sub((CHAR.momRule || '').trim() || DEFAULT_MOM_RULE);
+    const ask = `# 刷一条私人动态\n${rule}` + ((PREFS.album || []).length ? '（想配相册里的图可在行末写 [照片 名字]）' : '');
+    // 必须以 user 结尾，否则 Gemini 会报 400 (Requests ending with a model turn are not supported)
+    p.messages.push({ role: 'user', content: ask });
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 600));
-      text = `[朋友圈 仅两人可见 （试玩）今天好安静，某人是不是又在偷偷熬夜]`;
+      text = `[动态 仅两人可见 （试玩）今天好安静，某人是不是又在偷偷熬夜]`;
     } else text = await callApi(p.messages, () => {}, false);
     const lines = splitReply(text);
     let { moments } = takePosts(lines);
@@ -338,7 +349,7 @@ async function genMoment() {
   finally { busy = false; setBusy(); renderSpace(); }
 }
 const DEFAULT_SCH_RULE = '每天安排 1-3 个工作行程和 0-1 个个人行程（如健身、看电影、打游戏、休息等），标注具体时间段、名称、地点，符合作息与性格。工作行程一般要完成（特殊性格可摆烂或请假），和朋友有约一般会赴约，独处个人行程可选择性完成。';
-let calYear = new Date().getFullYear(), calMonth = new Date().getMonth(), calSel = ymdKey(new Date());
+let calYear = new Date().getFullYear(), calMonth = new Date().getMonth(), calSel = ymdKey(new Date()), calEditing = false;
 /* 把一天的日程文本拆成多条，识别 [工作 …] / [个人 …] */
 function parseSchItems(raw) {
   return String(raw || '').split(/\n+|[；;]/).map(s => s.trim()).filter(Boolean).map(s => {
@@ -383,30 +394,54 @@ function renderSchedule() {
   for (let day = 1; day <= daysInMon; day++) {
     const k = `${calYear}-${pad(calMonth + 1)}-${pad(day)}`;
     const items = parseSchItems(sch[k]);
-    const hasW = items.some(x => x.type === 'w' || x.type === '');
-    const hasP = items.some(x => x.type === 'p');
     const btn = document.createElement('button');
     btn.className = 'calDay' + (k === todayKey ? ' today' : '') + (k === calSel ? ' sel' : '');
     btn.textContent = day;
-    if (hasW || hasP) {
+    if (items.length) {
       const ds = document.createElement('span'); ds.className = 'calDots';
-      if (hasW) ds.append(Object.assign(document.createElement('i'), { className: 'w' }));
-      if (hasP) ds.append(Object.assign(document.createElement('i'), { className: 'p' }));
+      items.slice(0, 5).forEach(x => ds.append(Object.assign(document.createElement('i'), { className: x.type === 'p' ? 'p' : 'w' })));
       btn.append(ds);
     }
-    btn.onclick = () => { calSel = k; renderSchedule(); };
+    btn.onclick = () => { calSel = k; calEditing = false; renderSchedule(); };
     grid.append(btn);
   }
   box.append(grid);
 
-  // 选中那天的详情卡（一行一条 + 彩色标签）
+  // 选中那天的详情卡（一行一条 + 彩色标签；点编辑就地展开多行框 + 重写这天）
   const [sy, sm, sd] = calSel.split('-').map(Number);
   const sDate = new Date(sy, sm - 1, sd);
   const val = (sch[calSel] || '').trim();
   const items = parseSchItems(val);
   const card = document.createElement('div'); card.className = 'calDetail';
-  card.innerHTML = `<div class="calDH"><b>${sm}月${sd}日 星期${WEEK[sDate.getDay()]}${calSel === todayKey ? ' · 今天' : ''}</b><button class="ok">${val ? '编辑' : '＋ 添加'}</button></div>`;
-  if (!items.length) {
+  const hdr = document.createElement('div'); hdr.className = 'calDH';
+  hdr.innerHTML = `<b>${sm}月${sd}日 星期${WEEK[sDate.getDay()]}${calSel === todayKey ? ' · 今天' : ''}</b><div class="calActs"></div>`;
+  const acts = hdr.querySelector('.calActs');
+  if (!calEditing) {
+    const bRe = document.createElement('button'); bRe.className = 'ok'; bRe.textContent = '✨ 重写这天'; bRe.disabled = busy;
+    bRe.onclick = () => genSchedule(new Date(sy, sm - 1, sd), 1);
+    const bEd = document.createElement('button'); bEd.className = 'ok'; bEd.textContent = val ? '编辑' : '＋ 添加';
+    bEd.onclick = () => { calEditing = true; renderSchedule(); };
+    acts.append(bRe, bEd);
+  }
+  card.append(hdr);
+  if (calEditing) {
+    const ed = document.createElement('textarea'); ed.className = 'calEditBox'; ed.rows = Math.max(4, items.length + 1);
+    ed.placeholder = '一行一条，例如：\n[工作 13:00-15:00 杂志拍摄 圣水洞]\n[个人 22:00-23:00 健身 汉南洞]';
+    // 把分号隔开的旧数据自动拆成一行一条，方便手机直接改
+    ed.value = items.length ? items.map(it => (it.type === 'w' ? `[工作 ${it.text}]` : it.type === 'p' ? `[个人 ${it.text}]` : it.text)).join('\n') : '';
+    const btns = document.createElement('div'); btns.className = 'two';
+    btns.innerHTML = '<button type="button">取消</button><button type="button" class="calSaveBtn">保存</button>';
+    btns.children[0].onclick = () => { calEditing = false; renderSchedule(); };
+    btns.children[1].onclick = async () => {
+      const nv = ed.value.split('\n').map(s => s.trim()).filter(Boolean).join('\n');
+      CHAR.schedule ||= {};
+      if (nv) CHAR.schedule[calSel] = nv; else delete CHAR.schedule[calSel];
+      calEditing = false;
+      await saveChar(); renderSchedule(); toast('日程已保存');
+    };
+    card.append(ed, btns);
+    setTimeout(() => ed.focus(), 0);
+  } else if (!items.length) {
     card.insertAdjacentHTML('beforeend', '<div class="schVal empty">这天还没有写日程（蓝点=工作，紫点=个人）</div>');
   } else {
     for (const it of items) {
@@ -416,30 +451,22 @@ function renderSchedule() {
       card.append(row);
     }
   }
-  card.querySelector('button').onclick = async () => {
-    const v = prompt(`${sm}月${sd}日（星期${WEEK[sDate.getDay()]}）的安排（一行一条，可用 [工作 ...] 或 [个人 ...]；清空 = 删除）`, val);
-    if (v === null) return;
-    CHAR.schedule ||= {};
-    if (v.trim()) CHAR.schedule[calSel] = v.trim(); else delete CHAR.schedule[calSel];
-    await saveChar(); renderSchedule();
-  };
   box.append(card);
 }
-async function genSchedule(startDate) {
+async function genSchedule(startDate, count = 7) {
   if (busy || !CHAR) return;
   const now = new Date();
   if (!startDate) {
     const sch = CHAR.schedule || {};
     const hasCur = Array.from({ length: 7 }, (_, i) => ymdKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i))).some(k => (sch[k] || '').trim());
     if (hasCur) {
-      // 找最后一天有日程的下一天，接着往后写
       const future = Object.keys(sch).filter(k => (sch[k] || '').trim() && k >= ymdKey(now)).sort();
       const lastK = future[future.length - 1];
       const [ly, lm, ld] = lastK.split('-').map(Number);
       const nextStart = new Date(ly, lm - 1, ld + 1);
       openSheet([
-        [`接着往后写 7 天（${nextStart.getMonth() + 1}/${nextStart.getDate()} 起，不覆盖已有）`, () => genSchedule(nextStart)],
-        [`重写今天起这 7 天（会覆盖这周已有日程）`, () => genSchedule(new Date(now.getFullYear(), now.getMonth(), now.getDate()))],
+        [`接着往后写 7 天（${nextStart.getMonth() + 1}/${nextStart.getDate()} 起，不覆盖已有）`, () => genSchedule(nextStart, 7)],
+        [`重写今天起这 7 天（会覆盖这周已有日程）`, () => genSchedule(new Date(now.getFullYear(), now.getMonth(), now.getDate()), 7)],
       ], '这周已经有日程了');
       return;
     }
@@ -449,14 +476,14 @@ async function genSchedule(startDate) {
   try {
     const c = charName();
     const days = [];
-    for (let off = 0; off < 7; off++) {
+    for (let off = 0; off < count; off++) {
       const d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + off);
       days.push(`${ymdKey(d)}（星期${WEEK[d.getDay()]}）`);
     }
     const rule = sub((CHAR.schRule || '').trim() || DEFAULT_SCH_RULE);
     const messages = [
-      { role: 'system', content: `你是「${c}」。根据你的人设、职业和作息习惯，写出接下来 7 天的日程安排。\n日程规则：${rule}\n严格按以下格式输出 7 行（每天一行，当天多个行程用「；」隔开，每条用 [工作 时间段 名称 地点] 或 [个人 时间段 名称 地点] 标明分类），不要多余说明：\nYYYY-MM-DD | [工作 13:00-15:00 名称 地点]；[个人 21:00-22:30 名称 地点]` },
-      { role: 'user', content: `【${c}的设定】\n${sub(CHAR.persona || '普通人')}\n\n【需要安排的 7 天】\n${days.join('\n')}` },
+      { role: 'system', content: `你是「${c}」。根据你的人设、职业和作息习惯，写出以下 ${count} 天的日程安排。\n日程规则：${rule}\n严格按以下格式输出 ${count} 行（每天一行，当天多个行程用「；」隔开，每条用 [工作 时间段 名称 地点] 或 [个人 时间段 名称 地点] 标明分类），不要多余说明：\nYYYY-MM-DD | [工作 13:00-15:00 名称 地点]；[个人 21:00-22:30 名称 地点]` },
+      { role: 'user', content: `【${c}的设定】\n${sub(CHAR.persona || '普通人')}\n\n【需要安排的日期】\n${days.join('\n')}` },
     ];
     let text;
     if (isDemo()) {
@@ -525,7 +552,7 @@ function timeBlock(now) {
 }
 function defaultTip(c) {
   if (!c.lang) return '';
-  return c.translate ? `（提醒：照【语言】那节来；${c.lang}的行末尾附〔译：…〕，中文的行不用）` : '（提醒：照【语言】那节来）';
+  return c.translate ? `（提醒：照 # 语言 那节来；${c.lang}的行末尾附〔译：…〕，中文的行不用）` : '（提醒：照 # 语言 那节来）';
 }
 /* ---------- forum（小号） ----------
    每次回复时带一段「小号提醒」（角色页可改，清空 = 不发）；TA 写的 [小号 马甲名@ID 帖子内容]（或 [小号 帖子内容]）不进气泡，变成时间线上的一条。
@@ -547,8 +574,9 @@ function parseAltPost(raw) {
   }
   return t ? { name, handle, text: t } : null;
 }
-/* 解析 [朋友圈 仅两人可见 正文] / [朋友圈 挚友可见 正文] / [朋友圈 正文] */
-const MOM_RE = /^\[朋友圈(?:\]\s*|[\s:：]+)([\s\S]*?)\s*$/;
+/* 解析 [朋友圈/动态 仅两人可见 正文] / [朋友圈/动态 挚友可见 正文] / [朋友圈/动态 正文] */
+const MOM_RE = /^\[(?:朋友圈|动态|私人动态)(?:\]\s*|[\s:：]+)([\s\S]*?)\s*$/;
+const DEFAULT_MOM_RULE = '现在请{{char}}在自己的私人动态（类似微信朋友圈 / Ins 挚友，区别于公开的 forum，这是私人空间，{{user}}能看到）发一条动态。可以按此刻心情、和{{user}}最近的聊天，或写一条日常/碎碎念/暗戳戳撒娇或抱怨。只输出一行：[动态 仅两人可见 正文] 或 [动态 挚友可见 正文] 或 [动态 正文]';
 function parseMomentLine(raw) {
   let t = raw.replace(/\](\s*[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：])/, '$1').replace(/\]\s*$/, '').trim();
   if (!t) return null;
@@ -565,7 +593,7 @@ function takePosts(lines) {
   for (const l of lines) {
     const m = /^\[小号/.test(l) && l.match(ALT_RE);
     if (m) { const p = parseAltPost(m[1]); if (p) posts.push(p); continue; }
-    const mm = /^\[朋友圈/.test(l) && l.match(MOM_RE);
+    const mm = /^\[(?:朋友圈|动态|私人动态)/.test(l) && l.match(MOM_RE);
     if (mm) { const p = parseMomentLine(mm[1]); if (p) moments.push(p); continue; }
     rest.push(l);
   }
@@ -680,37 +708,37 @@ function buildPrompt() {
   const hits = worldHits();
   const sys = [];
   sys.push(`你是「${c}」，正在用手机聊天软件和${u}聊天。`);
-  if (CHAR?.persona) sys.push('【' + c + '的设定】\n' + sub(CHAR.persona));
-  if (CHAR?.scenario) sys.push('【场景】\n' + sub(CHAR.scenario));
+  if (CHAR?.persona) sys.push(`# ${c}的设定\n` + sub(CHAR.persona));
+  if (CHAR?.scenario) sys.push('# 场景\n' + sub(CHAR.scenario));
   const about = sub(PREFS.about?.persona || '').trim();
   const callPref = (CHAR?.user || '').trim();
   const aboutFull = [about, callPref && callPref !== u ? `${u}偏好被${c}称呼为「${callPref}」` : ''].filter(Boolean).join('\n');
-  if (aboutFull) sys.push(`【关于${u}】\n` + aboutFull);
+  if (aboutFull) sys.push(`# 关于${u}\n` + aboutFull);
   const mem = memLines();
-  if (mem.length) sys.push(`【${c}的记忆】\n（「我」= ${c}，「你」= ${u}）\n` + mem.map(sub).join('\n'));
-  if (hits.length) sys.push('【相关设定】\n' + hits.map(e => sub(e.content)).join('\n\n'));
-  if (CHAR?.example) sys.push('【对话示例】\n' + sub(CHAR.example));
-  sys.push('【时间】\n' + timeBlock(now));
+  if (mem.length) sys.push(`# ${c}的记忆\n（「我」= ${c}，「你」= ${u}）\n` + mem.map(sub).join('\n'));
+  if (hits.length) sys.push('# 相关设定\n' + hits.map(e => sub(e.content)).join('\n\n'));
+  if (CHAR?.example) sys.push('# 对话示例\n' + sub(CHAR.example));
+  sys.push('# 时间\n' + timeBlock(now));
   const rem = scheduleReminder(now);
-  if (rem) sys.push('【⏰提醒】\n' + rem);
-  sys.push('【回复方式】\n' + sub((S.replyRule || '').trim() || DEFAULT_REPLY_RULE));
+  if (rem) sys.push('# ⏰ 行程提醒\n' + rem);
+  sys.push('# 回复方式\n' + sub((S.replyRule || '').trim() || DEFAULT_REPLY_RULE));
 
   const stk = STK();
-  if (stk.ta.length) sys.push(`【${c}的表情包】\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
+  if (stk.ta.length) sys.push(`# ${c}的表情包\n想发表情时单独一行写：[表情 名字]（只能用这些名字；看心情，别每次都发）\n` + stk.ta.map(x => x.name).join('、'));
   const fresh = [];
   for (let i = MSGS.length - 1; i >= 0 && MSGS[i].role === 'user'; i--) {
     const q = parseLine(MSGS[i].text);
     const it = q.kind === 'sticker' && stk.mine.find(x => x.name === q.text);
     if (it && !stk.ta.some(x => x.url === it.url) && !fresh.includes(q.text)) fresh.push(q.text);
   }
-  if (fresh.length) sys.push(`【表情收藏】\n${u}刚发的表情「${fresh.join('」「')}」你还没收藏。喜欢的话可以单独写一行 [收藏表情 原名 = 你给它起的名] 收进自己的表情包（不想改名就只写 [收藏表情 原名]；看人设，别每次都收）。以后用你起的名字发。`);
+  if (fresh.length) sys.push(`# 表情收藏\n${u}刚发的表情「${fresh.join('」「')}」你还没收藏。喜欢的话可以单独写一行 [收藏表情 原名 = 你给它起的名] 收进自己的表情包（不想改名就只写 [收藏表情 原名]；看人设，别每次都收）。以后用你起的名字发。`);
   const album = PREFS.album || [];
-  if (album.length) sys.push(`【${c}的相册】\n发自己的照片时用：[照片 名字] 想说的话。只能用下面这些名字；相册里没有的东西，照旧用 [图片] 描述。\n` +
+  if (album.length) sys.push(`# ${c}的相册\n发自己的照片时用：[照片 名字] 想说的话。只能用下面这些名字；相册里没有的东西，照旧用 [图片] 描述。\n` +
     album.map(a => '- ' + a.name + (a.desc ? '：' + sub(a.desc) : '')).join('\n'));
   const moms = (CHAR?.moments || []).slice(-3);
   if (moms.length) {
     const fmtYmd = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)}`; };
-    sys.push(`【${c}最近的私人号朋友圈】\n` + moms.map(m => `[${fmtYmd(m.ts)}]${m.vis === 'only' ? '（仅两人可见）' : m.vis === 'close' ? '（挚友可见）' : ''} ${m.text}`).join('\n'));
+    sys.push(`# ${c}最近的私人动态\n` + moms.map(m => `[${fmtYmd(m.ts)}]${m.vis === 'only' ? '（仅两人可见）' : m.vis === 'close' ? '（挚友可见）' : ''} ${m.text}`).join('\n'));
   }
   const lang = (CHAR?.lang || '').trim();
   const posts = (CHAR?.posts || []).slice(-ALT_SHOW);
@@ -723,9 +751,9 @@ function buildPrompt() {
       const fmtYmd = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(d)}`; };
       sec.push('最近发的帖：\n' + posts.map(p => `[${fmtYmd(p.ts)}] ${p.text}`).join('\n'));
     }
-    sys.push('【小号】\n' + sec.join('\n\n'));
+    sys.push('# 小号\n' + sec.join('\n\n'));
   }
-  if (lang) sys.push(`【语言】\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
+  if (lang) sys.push(`# 语言\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
     (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
   const hist = MSGS.slice(histStart());
   const stkData = m => {   // 我发的表情：本机存的图才能给模型看，外链只给名字
@@ -1456,9 +1484,10 @@ async function checkAway() {
   busy = true; awayMode = true; setBusy(); header();
   try {
     const p = buildPrompt();
-    p.messages[0].content += `\n\n【你不在的时候】\n现在是 ${fmtFull(new Date(now))}。${u}已经 ${ago(gap)} 没有消息了。\n规则：${sub(S.awayRule || DEFAULTS.awayRule)}\n` +
+    const awayAsk = `【你不在的时候】\n现在是 ${fmtFull(new Date(now))}。${u}已经 ${ago(gap)} 没有消息了。\n规则：${sub(S.awayRule || DEFAULTS.awayRule)}\n` +
       `请写出${c}在这段时间里的动静${n > 0 ? `，共 ${max} 条` : `（几条由你按性格决定，最多 ${max} 条，也可以只发 1 条）`}：可以给${u}发消息，也可以不发消息只去小号发帖（写 [小号 马甲名@ID 内容]），或两边都发；时间符合作息和睡眠习惯。` +
       `每条单独一行，行首写 @-多久以前，例如 @-2h30m、@-40m，时间在 0 到 ${ago(gap)} 之间，从早到晚排列；其余格式照【回复方式】和【小号】。只输出这些内容。`;
+    p.messages.push({ role: 'user', content: awayAsk });
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 700));
@@ -1830,7 +1859,7 @@ async function saveCharForm() {
     await savePrefs();
   }
   const keepAlt = (!isNew && !cleared) ? { posts: CHAR.posts, altName: CHAR.altName, altHandle: CHAR.altHandle, altBio: CHAR.altBio, altAva: CHAR.altAva, altSeen: CHAR.altSeen,
-    moments: CHAR.moments, momentsSeen: CHAR.momentsSeen, schedule: CHAR.schedule, schRule: CHAR.schRule } : {};
+    moments: CHAR.moments, momentsSeen: CHAR.momentsSeen, momRule: CHAR.momRule, schedule: CHAR.schedule, schRule: CHAR.schRule } : {};
   CHAR = {
     ...keepAlt,
     name, remark: sameChar ? CHAR.remark || '' : '', avatar: draftAvatar, refImg: draftRefImg,
