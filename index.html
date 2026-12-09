@@ -102,8 +102,8 @@
     <label>温度 <output id="sTempOut"></output><input id="sTemp" type="range" min="0" max="2" step="0.05"></label>
     <label>带进提示词的消息条数<small>至少这么多，会往前补齐到你一段话的开头；越多越记得住，也越花 token</small><input id="sCtx" type="number" min="4" max="400" step="1"></label>
     <label class="row switch"><span>告诉 TA 隔了多久<small>关掉后只写现在的时间，不写「距离上一条过了多久」</small></span><input type="checkbox" id="sGap"></label>
-    <h4 class="sec">回来时 TA 先说话</h4>
-    <label class="row switch"><span>回来时 TA 先说话<small>打开后，你隔久了再打开会自动花一点 token</small></span><input type="checkbox" id="sAway"></label>
+    <h4 class="sec">TA 主动互动</h4>
+    <label class="row switch"><span>TA 主动互动<small>打开后，你隔久了再打开会自动花一点 token</small></span><input type="checkbox" id="sAway"></label>
     <label>隔多久算离开（小时）<input id="sAwayH" type="number" min="0.5" step="0.5" inputmode="decimal"></label>
     <label>最多补几条<small>空着 = TA 自己决定（最多 8 条）</small><input id="sAwayN" type="number" min="1" max="8" inputmode="numeric"></label>
     <label>规则<small>可用 {{char}} {{user}}</small><textarea id="sAwayRule" rows="2"></textarea></label>

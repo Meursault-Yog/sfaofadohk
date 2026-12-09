@@ -808,7 +808,7 @@ function buildPrompt() {
     sys.push('# 小号\n' + sec.join('\n\n'));
   }
   if (lang) sys.push(`# 语言\n${c}用${lang}回复。就算${u}用中文或别的语言发消息，也照样用${lang}回；只有符合${c}的人设时，才偶尔夹一点中文。` +
-    (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
+    (CHAR.translate ? `\n每一行${lang}的末尾，在同一行里用〔译：中文翻译〕附上中文翻译，不要另起一行写翻译（小号帖和私人动态的外语行也照旧附翻译）。格式：\n（${lang}原文）〔译：（中文翻译）〕\n[语音 5"] （${lang}原文）〔译：（中文翻译）〕\n本来就是中文的行不用加。` : ''));
   const hist = MSGS.slice(histStart());
   const stkData = m => {   // 我发的表情：本机存的图才能给模型看，外链只给名字
     if (m.role !== 'user' || m.img) return null;

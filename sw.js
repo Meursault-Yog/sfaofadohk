@@ -1,5 +1,5 @@
 // 离线：同源 GET 先走网络（拿到新版），断网时用缓存。别的地址（AI 接口）一律不碰。
-const CACHE = 'chuanyin-v27';
+const CACHE = 'chuanyin-v28';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
