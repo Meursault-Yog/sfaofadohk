@@ -196,6 +196,7 @@ function parseLine(raw) {
   else if ((m = t.match(/^\[转账\s*([\d.]+)\s*\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'transfer', amount: m[1], text: m[2] });
   else if ((m = t.match(/^\[收款\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'recv', amount: m[1] });
   else if ((m = t.match(/^\[退回\s*([\d.]*)\s*\]/))) Object.assign(r, { kind: 'return', amount: m[1] });
+  else if ((m = t.match(/^\[场景\]\s*([\s\S]*)$/))) Object.assign(r, { kind: 'scene', text: m[1].trim() });
   else if (/^\[撤回\]/.test(t)) r.kind = 'recall';
   else if ((m = t.match(/^\[音乐\s*([^\]]+)\]\s*([\s\S]*)$/))) {
     const [song, ...rest] = m[1].split(/\s+[-－—–]\s+/);
@@ -290,7 +291,7 @@ function renderMoments() {
     const body = document.createElement('div'); body.className = 'altBody';
     const row = document.createElement('div'); row.className = 'altRow';
     const tag = item.vis === 'only' ? '<span class="spTag only">🔒 仅两人可见</span>' : item.vis === 'close' ? '<span class="spTag close">🟢 挚友可见</span>' : '';
-    row.innerHTML = `<b>${esc(shownName())}</b>${tag}<span>· ${esc(fmtPostTime(item.ts))}</span><button class="altMore" aria-label="更多">⋯</button>`;
+    row.innerHTML = `<b>${esc(shownName())}</b>${tag}<span>· ${esc(item.date || fmtPostTime(item.ts))}</span><button class="altMore" aria-label="更多">⋯</button>`;
     row.querySelector('.altMore').onclick = () => openSheet([
       ['编辑', async () => {
         const v = prompt('修改这条私人动态：', item.text);
@@ -315,35 +316,78 @@ function renderMoments() {
     };
     body.append(row, txt);
     const ph = item.photo && albumFind(item.photo);
-    if (ph?.img) {
-      const im = document.createElement('img'); im.className = 'spPhoto'; im.src = ph.img; im.alt = ph.name;
-      im.onclick = () => viewImage(ph.img);
+    const imgSrc = item.img || ph?.img;
+    if (imgSrc) {
+      const im = document.createElement('img'); im.className = 'spPhoto'; im.src = imgSrc; im.alt = ph?.name || '配图';
+      im.onclick = () => viewImage(imgSrc);
       body.append(im);
+      if (item.img && item.pic) {
+        const db = document.createElement('div'); db.className = 'picbtns';
+        const b1 = document.createElement('button'); b1.textContent = developing.has(item.id) ? '冲洗中…' : '↻ 重洗'; b1.disabled = developing.has(item.id);
+        b1.onclick = () => developMoment(item);
+        const b2 = document.createElement('button'); b2.textContent = '📥 收进相册';
+        b2.onclick = () => saveDevelopedToAlbum(item, item.pic);
+        const b3 = document.createElement('button'); b3.textContent = '退回描述';
+        b3.onclick = async () => { delete item.img; await saveChar(); renderMoments(); };
+        db.append(b1, b2, b3); body.append(db);
+      }
+    } else if (item.pic) {
+      const pc = document.createElement('div'); pc.className = 'note'; pc.style.marginTop = '6px';
+      pc.textContent = '🖼 ' + item.pic;
+      const db = document.createElement('div'); db.className = 'picbtns';
+      const b1 = document.createElement('button'); b1.textContent = developing.has(item.id) ? '🎞️ 冲洗中…' : '🎞️ 冲洗'; b1.disabled = developing.has(item.id);
+      b1.onclick = () => developMoment(item);
+      db.append(b1); body.append(pc, db);
+    }
+    if (item.sticker) {
+      const st = stkFind(item.sticker, 'ta') || stkFind(item.sticker, 'mine');
+      if (st) body.append(stkImgEl(st, 'stkimg'));
+      else { const sp = document.createElement('div'); sp.className = 'note'; sp.textContent = `[表情] ${item.sticker}`; body.append(sp); }
     }
     el.append(av, body); box.append(el);
   }
 }
-async function genMoment() {
+async function developMoment(item) {
+  if (developing.has(item.id)) return;
+  developing.add(item.id); renderMoments();
+  try {
+    item.img = await callImageApi(item.pic);
+    await saveChar(); toast('冲洗好了');
+  } catch (e) { toast('冲洗失败：' + e.message, 4500); }
+  finally { developing.delete(item.id); renderMoments(); }
+}
+async function genMoment(mode) {
   if (busy || !CHAR) return;
+  if (!mode) {
+    openSheet([
+      ['✨ 刷近期动态（结合最近聊天和此刻心情）', () => genMoment('recent')],
+      ['🕰️ 翻过去的动态（翻出几年前 / 过往日常与回忆）', () => genMoment('past')],
+    ], '刷私人动态');
+    return;
+  }
   busy = true; setBusy(); renderSpace();
   try {
-    const p = buildPrompt();
+    const p = buildPrompt(), c = charName();
     const rule = sub((CHAR.momRule || '').trim() || DEFAULT_MOM_RULE);
-    const ask = `# 刷一条私人动态\n${rule}` + ((PREFS.album || []).length ? '（想配相册里的图可在行末写 [照片 名字]）' : '');
-    // 必须以 user 结尾，否则 Gemini 会报 400 (Requests ending with a model turn are not supported)
+    const extra = mode === 'past'
+      ? `\n这次请翻出一条【过去】的旧动态（几个月前或一两年前的日常、队友聚餐、练习室/旅行/工作回忆等，在正文最前面写上当时的日期，例如：[动态 2024-08-15 正文] 或 [动态 2025-03-02 挚友可见 正文]）。`
+      : `\n这次请写一条【近期 / 此刻】的新动态。`;
+    const ask = `# 刷一条私人动态\n${rule}${extra}` + ((PREFS.album || []).length ? '（想配相册里的图可在行末写 [照片 名字]）' : '');
     p.messages.push({ role: 'user', content: ask });
     let text;
     if (isDemo()) {
       await new Promise(r => setTimeout(r, 600));
-      text = `[动态 仅两人可见 （试玩）今天好安静，某人是不是又在偷偷熬夜]`;
+      text = mode === 'past'
+        ? `[动态 2024-07-21 （试玩）练习完和队友去吃了夜宵 [图片] 深夜烤肉桌和冰美式]`
+        : `[动态 仅两人可见 （试玩）今天好安静，某人是不是又在偷偷熬夜]`;
     } else text = await callApi(p.messages, () => {}, false);
     const lines = splitReply(text);
     let { moments } = takePosts(lines);
-    if (!moments.length && lines.length) moments = [{ vis: 'only', photo: '', text: lines.join('\n') }];
+    if (!moments.length && lines.length) moments = [{ vis: mode === 'past' ? '' : 'only', photo: '', pic: '', sticker: '', date: '', text: lines.join('\n') }];
     if (moments.length) {
       addMoments(moments, Date.now());
       CHAR.momentsSeen = CHAR.moments[CHAR.moments.length - 1].ts;
-      await saveChar(); toast('刷出一条新动态');
+      await saveChar(); toast(mode === 'past' ? '翻出一条过去的动态' : '刷出一条新动态');
     }
   } catch (e) { toast('刷动态失败：' + e.message, 4000); }
   finally { busy = false; setBusy(); renderSpace(); }
@@ -576,16 +620,22 @@ function parseAltPost(raw) {
 }
 /* 解析 [朋友圈/动态 仅两人可见 正文] / [朋友圈/动态 挚友可见 正文] / [朋友圈/动态 正文] */
 const MOM_RE = /^\[(?:朋友圈|动态|私人动态)(?:\]\s*|[\s:：]+)([\s\S]*?)\s*$/;
-const DEFAULT_MOM_RULE = '现在请{{char}}在自己的私人动态（类似微信朋友圈 / Ins 挚友，区别于公开的 forum，这是私人空间，{{user}}能看到）发一条动态。可以按此刻心情、和{{user}}最近的聊天，或写一条日常/碎碎念/暗戳戳撒娇或抱怨。只输出一行：[动态 仅两人可见 正文] 或 [动态 挚友可见 正文] 或 [动态 正文]';
+const DEFAULT_MOM_RULE = '现在请{{char}}在自己的私人动态（类似微信朋友圈 / Ins 挚友，区别于公开的 forum，这是私人空间，{{user}}能看到）翻出一条过去或近期的动态。可以按此刻心情、和{{user}}最近的聊天，或写一条日常/碎碎念/暗戳戳撒娇或抱怨。只输出一行：[动态 仅两人可见 正文] 或 [动态 挚友可见 正文] 或 [动态 正文]（想配图可在行末写 [图片] 画面描述 或 [照片 相册名]，也可写 [表情 名字]）';
 function parseMomentLine(raw) {
   let t = raw.replace(/\](\s*[〔【（(](?:中文翻译|翻译|中訳|译|訳|中文)[:：])/, '$1').replace(/\]\s*$/, '').trim();
   if (!t) return null;
-  let vis = '', photo = '';
+  let vis = '', photo = '', pic = '', sticker = '', date = '';
+  const md = t.match(/^(\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?)(?:[\s:：]+)([\s\S]+)$/);
+  if (md) { date = md[1].trim(); t = md[2].trim(); }
   const mv = t.match(/^(?:🔒\s*)?(仅两人可见|仅你可见|挚友可见|挚友|密友|公开)(?:[\s:：]+)([\s\S]+)$/);
   if (mv) { vis = /仅/.test(mv[1]) ? 'only' : /挚|密/.test(mv[1]) ? 'close' : ''; t = mv[2].trim(); }
   const mp = t.match(/\[照片\s*([^\]]+)\]/);
   if (mp) { photo = mp[1].trim(); t = t.replace(mp[0], '').trim(); }
-  return (t || photo) ? { vis, photo, text: t } : null;
+  const ms = t.match(/\[表情\s*([^\]]+)\]/);
+  if (ms) { sticker = ms[1].trim(); t = t.replace(ms[0], '').trim(); }
+  const mi = t.match(/\[图片\]\s*([^\n]+)$/);
+  if (mi) { pic = mi[1].trim(); t = t.replace(mi[0], '').trim(); }
+  return (t || photo || pic || sticker) ? { vis, photo, pic, sticker, date, text: t } : null;
 }
 /* 从 TA 的回复里拿出 [小号 …] 和 [朋友圈 …] 那几行：posts/moments 分别存，rest 照常当气泡 */
 function takePosts(lines) {
@@ -602,7 +652,10 @@ function takePosts(lines) {
 function addMoments(items, ts) {
   if (!items.length || !CHAR) return;
   CHAR.moments ||= [];
-  items.forEach((it, i) => CHAR.moments.push({ id: uid(), text: it.text || '', vis: it.vis || '', photo: it.photo || '', ts: ts + i }));
+  items.forEach((it, i) => CHAR.moments.push({
+    id: uid(), text: it.text || '', vis: it.vis || '', photo: it.photo || '', pic: it.pic || '', sticker: it.sticker || '',
+    date: it.date || '', ts: ts + i,
+  }));
   altDot();
 }
 function addPosts(items, ts) {
@@ -708,8 +761,10 @@ function buildPrompt() {
   const hits = worldHits();
   const sys = [];
   sys.push(`你是「${c}」，正在用手机聊天软件和${u}聊天。`);
-  if (CHAR?.persona) sys.push(`# ${c}的设定\n` + sub(CHAR.persona));
-  if (CHAR?.scenario) sys.push('# 场景\n' + sub(CHAR.scenario));
+  const charSec = [];
+  if (CHAR?.persona) charSec.push(sub(CHAR.persona));
+  if (CHAR?.example) charSec.push('## 对话示例\n' + sub(CHAR.example));
+  if (charSec.length) sys.push(`# 关于${c}\n` + charSec.join('\n\n'));
   const about = sub(PREFS.about?.persona || '').trim();
   const callPref = (CHAR?.user || '').trim();
   const aboutFull = [about, callPref && callPref !== u ? `${u}偏好被${c}称呼为「${callPref}」` : ''].filter(Boolean).join('\n');
@@ -717,7 +772,6 @@ function buildPrompt() {
   const mem = memLines();
   if (mem.length) sys.push(`# ${c}的记忆\n（「我」= ${c}，「你」= ${u}）\n` + mem.map(sub).join('\n'));
   if (hits.length) sys.push('# 相关设定\n' + hits.map(e => sub(e.content)).join('\n\n'));
-  if (CHAR?.example) sys.push('# 对话示例\n' + sub(CHAR.example));
   sys.push('# 时间\n' + timeBlock(now));
   const rem = scheduleReminder(now);
   if (rem) sys.push('# ⏰ 行程提醒\n' + rem);
@@ -1022,6 +1076,11 @@ function msgRow(m, p, runEnd, opts = {}) {
   if (p.kind === 'collect') {
     const d = document.createElement('div'); d.className = 'sys';
     d.textContent = `${shownName()} 收藏了这个表情，叫它「${p.alias || p.text}」`;
+    return d;
+  }
+  if (p.kind === 'scene') {
+    const d = document.createElement('div'); d.className = 'sys';
+    d.textContent = p.text;
     return d;
   }
   if (p.kind === 'recall') {
@@ -1478,6 +1537,7 @@ async function checkAway() {
   if (gap < Math.max(0.1, +S.awayHours || 3) * 36e5) return;
   const anchor = lastUserId() || 'none';
   if (S.awayAnchor === anchor) return;   // 这段空档补过了（你发新消息后才会再补）
+  const prevAnchor = S.awayAnchor;
   S.awayAnchor = anchor; saveSettings();
   const n = parseInt(S.awayMax, 10), max = n > 0 ? Math.min(8, n) : 8;
   const c = charName(), u = userName();
@@ -1508,7 +1568,7 @@ async function checkAway() {
     if (postsOut.length || momsOut.length) await saveChar();
     out.sort((a, b) => a.ts - b.ts);
     if (out.length) { MSGS.push(...out); await applyCollect(out); await saveMsgs(); }
-  } catch { /* 失败就算了，不打扰 */ }
+  } catch { S.awayAnchor = prevAnchor; saveSettings(); }   // 失败了：不锁空档，下次切回来还能重试
   finally { busy = false; awayMode = false; setBusy(); render(); }
 }
 
@@ -1722,7 +1782,7 @@ async function commitBook() {
 function renderBook() {
   const bk = draftBook || [];
   $('#bkInfo').textContent = bk.length
-    ? `${bk.length} 条 · 启用 ${bk.filter(e => e.enabled).length} · 一直带上 ${bk.filter(e => e.constant).length}。最近几条消息里出现关键词时才放进提示词。`
+    ? `${bk.length} 条 · 启用 ${bk.filter(e => e.enabled).length} · 常驻 ${bk.filter(e => e.constant).length}。最近几条消息里出现关键词时才放进提示词。`
     : '还没有条目，点右上「＋ 新加」。';
   const box = $('#bkList'); box.innerHTML = '';
   const groups = new Map();
@@ -1743,7 +1803,7 @@ function renderBook() {
 function bookRow(e, i) {
   const r = document.createElement('div'); r.className = 'bkrow' + (e.enabled ? '' : ' off');
   const t = document.createElement('button'); t.className = 'bkmain';
-  t.innerHTML = `<b>${esc(e.name || e.keys[0] || '（无名）')}</b><small>${e.constant ? '📌 一直带上' : esc(e.keys.join('、'))}</small>`;
+  t.innerHTML = `<b>${esc(e.name || e.keys[0] || '（无名）')}</b><small>${e.constant ? '📌 常驻' : esc(e.keys.join('、'))}</small>`;
   t.onclick = () => openEntry(i);
   const sw = document.createElement('input'); sw.type = 'checkbox'; sw.checked = e.enabled; sw.title = '启用';
   sw.onchange = async () => { e.enabled = sw.checked; r.classList.toggle('off', !sw.checked); await commitBook(); };
@@ -1761,7 +1821,7 @@ async function saveEntry() {
   const keys = $('#enKeys').value.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
   const content = $('#enContent').value.trim(), constant = $('#enConst').checked;
   if (!content) { toast('内容不能空'); return; }
-  if (!keys.length && !constant) { toast('写个关键词，或者勾「一直带上」'); return; }
+  if (!keys.length && !constant) { toast('写个关键词，或者勾「常驻」'); return; }
   const old = editIdx >= 0 ? draftBook[editIdx] : {};
   const e = Object.assign({}, old, { name: $('#enName').value.trim(), keys, content, constant, enabled: $('#enOn').checked, cs: !!old.cs });
   draftBook = draftBook || [];
@@ -1876,8 +1936,12 @@ async function saveCharForm() {
 }
 async function addFirst() {
   const t0 = Date.now();
+  let off = 0;
+  if (CHAR.scenario && CHAR.scenario.trim()) {
+    MSGS.push({ id: uid(), role: 'ai', text: '[场景] ' + sub(CHAR.scenario).trim(), ts: t0 + off++ });
+  }
   sub(CHAR.first).split(/\n+/).map(s => s.trim()).filter(Boolean)
-    .forEach((t, i) => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + i }));
+    .forEach(t => MSGS.push({ id: uid(), role: 'ai', text: t, ts: t0 + off++ }));
   await saveMsgs();
 }
 function fillPrompt() {
@@ -1995,7 +2059,7 @@ async function importCard(file) {
 
 /* ---------- 备份 ---------- */
 function backupJson() {
-  const s = Object.assign({}, S); delete s.key;
+  const s = Object.assign({}, S); delete s.key; delete s.imgKey;
   return JSON.stringify({ app: 'chuanyin-phone', version: 3, exportedAt: new Date().toISOString(), settings: s, char: CHAR, msgs: MSGS, prefs: PREFS, alt: ALT });
 }
 async function exportAll() {
